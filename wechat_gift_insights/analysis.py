@@ -1,0 +1,274 @@
+"""Evidence-linked profiles and descriptive interaction statistics."""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import timedelta
+import re
+from statistics import median
+
+from .gifts import GiftRequest, Product, keyword, recommend
+from .importer import Conversation, Message, ROLES, anonymize
+
+
+PREFERENCES = ("want", "like", "avoid", "owns")
+EXPRESSIONS = ("emotion", "intent", "style")
+EVIDENCE_LIMIT = 3
+CLAUSE = re.compile(r"([^，,。.!！?？；;、\n]+)([？?]?)")
+TIME_PREFIX = r"(?:现在|最近|以前|之前|一向|一直|原来|从前)"
+START = rf"^(?:我(?:自己)?\s*)?(?:{TIME_PREFIX}\s*)?(?:我\s*)?"
+INTENSITY = r"(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最)?"
+SIGNALS = tuple((kind, re.compile(START + pattern + r"\s*(?P<label>.+)$")) for kind, pattern in (
+    ("avoid", r"(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)"),
+    ("owns", r"(?:我?家里\s*)?(?:已经有了?|早就有了?|已经买了?|买过|早就买了|有了)"),
+    ("want", INTENSITY + r"(?:想买|想要|想换|想试试|想试用|想尝试|想体验|想学|希望收到)"),
+    ("like", INTENSITY + r"(?:喜欢|偏爱)"),
+))
+QUANTITY = re.compile(r"^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\u3400-\u9fffA-Za-z0-9])")
+SUFFIX = re.compile(r"(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$")
+HISTORY = re.compile(r"^(?:我\s*)?(?:以前|之前|原来|从前)")
+NON_ASSERTION = re.compile(r"[\[\]「」『』“”\"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)")
+OTHER_RECIPIENT = re.compile(r"送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友)")
+CUES = {
+    "emotion": {
+        "期待": r"(?<!不)(?:好期待|很期待|超期待|特别期待|终于等到)",
+        "开心": r"(?<!不)(?:好开心|很开心|太好了|好高兴|好快乐)",
+        "紧张": r"(?<!不)(?:有点紧张|好紧张|很紧张|心里没底)",
+        "沮丧": r"(?:有点失落|很难过|好难过|很沮丧|有点泄气)",
+        "担心": r"(?<!不)(?:有点担心|我很担心|我怕|有点怕)",
+    },
+    "intent": {
+        "邀约": r"(?:要不要一起|想不想一起|一起.{0,18}(?:吗|？|\?))",
+        "关怀": r"(?:辛苦了|注意休息|照顾好自己|有我在|别太累)",
+        "感谢": r"(?:谢谢你|多谢|感谢你)",
+        "询问": r"(?:怎么样|方便吗|几点|为什么|什么情况|吗[！。？?\s]*$)",
+        "分享": r"(?:给你看看|推荐给你|分享给你|我发现)",
+    },
+    "style": {
+        "提出具体安排": r"(?:我来安排|我来订|定在|见面地点|到时候我|先.{1,20}再.{1,20})",
+        "表达具体边界": r"(?:别在|别送|不想公开|不想被|想安静过|不喜欢被|不要告诉)",
+        "直接表达需要": r"(?:希望你|我需要|我更希望|我更喜欢|我不想)",
+    },
+}
+CUES = {kind: {label: re.compile(pattern) for label, pattern in labels.items()} for kind, labels in CUES.items()}
+
+
+@dataclass(frozen=True)
+class Observation:
+    kind: str
+    label: str
+    source: Message
+    quote: str
+    level: str
+    historical: bool = False
+
+    def evidence(self) -> dict:
+        return {
+            "message_id": self.source.id, "role": self.source.role,
+            "source_row": self.source.source_row, "quote": self.quote,
+            "timestamp": self.source.timestamp.isoformat() if self.source.timestamp else None,
+        }
+
+
+def _term(text: str) -> str:
+    text = re.split(r"不过|但是|因为|只是", text, maxsplit=1)[0].strip()
+    return QUANTITY.sub("", SUFFIX.sub("", text)).strip()
+
+
+def _extract(message: Message):
+    for match in CLAUSE.finditer(message.text):
+        clause = match[1].strip()
+        if match[2] or not clause or NON_ASSERTION.search(clause):
+            continue
+        for kind, pattern in SIGNALS:
+            signal = pattern.fullmatch(clause)
+            if signal:
+                label = _term(signal["label"])
+                if (2 <= len(keyword(label)) <= 34 and not NON_ASSERTION.search(label)
+                        and not (kind == "want" and OTHER_RECIPIENT.search(label))):
+                    yield Observation(kind, label, message, clause[:160], "direct", bool(HISTORY.match(clause)))
+                break
+    for kind, cues in CUES.items():
+        for label, pattern in cues.items():
+            candidate = pattern.search(message.text)
+            if not candidate:
+                continue
+            start = max(0, candidate.start() - 24)
+            stop = min(len(message.text), candidate.end() + 36)
+            yield Observation(kind, label, message, message.text[start:stop].strip(), "observed")
+
+
+def _distinct(observations: list[Observation]) -> list[Observation]:
+    unique = {}
+    for item in observations:
+        previous = unique.get(item.source.id)
+        if previous is None or (previous.level == "inferred" and item.level != "inferred"):
+            unique[item.source.id] = item
+    return list(unique.values())
+
+
+def _chronological(item: Observation) -> tuple:
+    date = item.source.timestamp
+    return (date is not None, date.timestamp() if date else 0, item.source.source_row)
+
+
+def _evidence(observations: list[Observation]) -> list[dict]:
+    ordered = sorted(_distinct(observations), key=_chronological, reverse=True)
+    return [item.evidence() for item in ordered[:EVIDENCE_LIMIT]]
+
+
+def _preference(items: list[Observation], counter: list[Observation], status: str) -> dict:
+    latest = max(items, key=_chronological)
+    wish = any(item.kind == "want" for item in items)
+    evidence = _evidence(items)
+    return {
+        "label": latest.label, "kind": "want" if wish else latest.kind, "level": latest.level,
+        "status": status, "support_count": len(_distinct(items)), "last_seen": evidence[0]["timestamp"],
+        "evidence": evidence, "counter_evidence": _evidence(counter),
+    }
+
+
+def _resolve(items: list[Observation]):
+    # A semantic guess may fill a gap. It cannot cancel a direct statement.
+    direct = [item for item in items if item.level == "direct"]
+    selection = direct or items
+    current = [item for item in selection if not item.historical]
+    historical = [item for item in selection if item.historical]
+    owned = [item for item in current if item.kind == "owns"]
+    if owned:
+        yield _preference(owned, [], "active")
+    positive = [item for item in current if item.kind in ("want", "like")]
+    negative = [item for item in current if item.kind == "avoid"]
+    if positive and negative:
+        # An absent timestamp gives no evidence about which statement is newer.
+        both = positive + negative
+        if all(item.source.timestamp for item in both):
+            liked = max(item.source.timestamp for item in positive)
+            disliked = max(item.source.timestamp for item in negative)
+            if liked != disliked:
+                chosen, previous = (positive, negative) if liked > disliked else (negative, positive)
+                cutoff = disliked if liked > disliked else liked
+                effective = [item for item in chosen if item.source.timestamp > cutoff]
+                yield _preference(effective, previous, "changed")
+                return
+        yield _preference(negative, positive, "conflicted")
+    elif positive or negative:
+        selected = positive or negative
+        past = [item for item in historical if (item.kind == "avoid" if positive else item.kind in ("want", "like"))]
+        yield _preference(selected, past, "changed" if past else "active")
+    elif historical:
+        for kind in PREFERENCES:
+            older = [item for item in historical if item.kind == kind]
+            if older:
+                yield _preference(older, [], "historical")
+
+
+def _edits(raw: object) -> list[dict]:
+    if not isinstance(raw, (list, tuple)) or len(raw) > 200:
+        raise ValueError("画像修改须为数组，上限 200 项。")
+    edits = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ValueError("画像修改条目无效。")
+        role, action, kind, label = (entry.get(key) for key in ("role", "action", "kind", "label"))
+        if (role not in ROLES or action not in ("add", "remove") or kind not in PREFERENCES
+                or not isinstance(label, str) or not label.strip() or len(label) > 70):
+            raise ValueError("画像修改需要有效的 role、action、kind 和 label。")
+        clean = anonymize(label)
+        if not keyword(clean) or "[" in clean:
+            raise ValueError("画像标签请使用简短的物品或偏好名称。")
+        edits.append({"role": role, "action": action, "kind": kind, "label": clean})
+    return edits
+
+
+def _review(preferences: list[dict], edits: list[dict], role: str) -> None:
+    for change in edits:
+        if change["role"] != role:
+            continue
+        target = keyword(change["label"])
+        matches = [p for p in preferences if keyword(p["label"]) == target and p["kind"] == change["kind"]]
+        preferences[:] = [p for p in preferences if p not in matches]
+        if change["action"] == "add":
+            previous = next((p for p in matches if p["status"] == "active"), {})
+            preferences.append({
+                "label": change["label"], "kind": change["kind"], "level": "user_confirmed", "status": "active",
+                "evidence": previous.get("evidence", []), "counter_evidence": previous.get("counter_evidence", []),
+                "last_seen": previous.get("last_seen"), "support_count": previous.get("support_count", 0),
+            })
+
+
+def _profile(messages: list[Message], observations: list[Observation], edits: list[dict], role: str) -> dict:
+    by_term = defaultdict(list)
+    by_expression = defaultdict(list)
+    for item in observations:
+        if item.kind in PREFERENCES:
+            by_term[keyword(item.label)].append(item)
+        else:
+            by_expression[(item.kind, item.label)].append(item)
+    preferences = [preference for group in by_term.values() for preference in _resolve(group)]
+    _review(preferences, edits, role)
+    expressions = {kind: {} for kind in EXPRESSIONS}
+    for (kind, label), items in by_expression.items():
+        expressions[kind][label] = {
+            "count": len(_distinct(items)), "evidence": _evidence(items),
+            "level": "inferred" if all(item.level == "inferred" for item in items) else "observed",
+        }
+    return {
+        "message_count": len(messages), "preferences": preferences, "expressions": expressions,
+    }
+
+
+def _interaction(messages: tuple[Message, ...]) -> dict:
+    weeks = defaultdict(Counter)
+    active_days = set()
+    switches = 0
+    gaps = {role: [] for role in ROLES}
+    for message in messages:
+        if message.timestamp:
+            day = message.timestamp.date()
+            active_days.add(day)
+            weeks[day - timedelta(days=day.weekday())][message.role] += 1
+    for previous, message in zip(messages, messages[1:]):
+        if previous.role == message.role:
+            continue
+        switches += 1
+        if previous.timestamp and message.timestamp:
+            minutes = (message.timestamp - previous.timestamp).total_seconds() / 60
+            if 0 <= minutes <= 480:
+                gaps[message.role].append(minutes)
+    return {
+        "timed_messages": sum(bool(message.timestamp) for message in messages),
+        "active_days": len(active_days),
+        "speaker_switches": switches,
+        "reply_gap_samples": {role: len(gaps[role]) for role in ROLES},
+        "median_reply_gap_minutes": {role: round(median(gaps[role]), 1) if gaps[role] else None for role in ROLES},
+        "periods": [{"week_of": day.isoformat(), **{role: count[role] for role in ROLES}}
+                    for day, count in sorted(weeks.items())],
+    }
+
+
+def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, catalog: tuple[Product, ...] = (),
+            edits: list[dict] | tuple = (), model=None) -> dict:
+    """Combine direct evidence, optional model observations, and product matching."""
+    corrections = _edits(edits)
+    messages = conversation.messages
+    records = [item for message in messages for item in _extract(message)]
+    semantic = {"mode": "local-rules"}
+    if model:
+        inferred, semantic = model.observe(messages)
+        records.extend(inferred)
+    profiles = {role: _profile([message for message in messages if message.role == role],
+                               [item for item in records if item.source.role == role], corrections, role)
+                for role in ROLES}
+    report = {
+        "version": 1,
+        "conversation": {"source_format": conversation.source_format, "message_count": len(messages),
+                         "ignored_records": conversation.ignored_records},
+        "profiles": profiles, "interaction": _interaction(messages), "semantic": semantic,
+    }
+    if gift:
+        latest = max((message.timestamp for message in messages if message.timestamp), default=None)
+        result = recommend(profiles["partner"]["preferences"], gift, catalog, latest)
+        boundaries = profiles["partner"]["expressions"]["style"].get("表达具体边界")
+        result["delivery_style_evidence"] = boundaries["evidence"] if boundaries else []
+        report["gifts"] = result
+    return report
