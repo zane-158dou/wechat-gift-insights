@@ -13,12 +13,12 @@ from .importer import Conversation, Message, ROLES, anonymize
 PREFERENCES = ("want", "like", "avoid", "owns")
 EXPRESSIONS = ("emotion", "intent", "style")
 EVIDENCE_LIMIT = 3
-CLAUSE = re.compile(r"([^，,。.!！?？；;、\n]+)([？?]?)")
+CLAUSE = re.compile(r"([^，,。.!！?？；;\n]+)([？?]?)")
 TIME_PREFIX = r"(?:现在|最近|以前|之前|一向|一直|原来|从前)"
 START = rf"^(?:我(?:自己)?\s*)?(?:{TIME_PREFIX}\s*)?(?:我\s*)?"
 INTENSITY = r"(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最)?"
 SIGNALS = tuple((kind, re.compile(START + pattern + r"\s*(?P<label>.+)$")) for kind, pattern in (
-    ("avoid", r"(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)"),
+    ("avoid", INTENSITY + r"(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)"),
     ("owns", r"(?:我?家里\s*)?(?:已经有了?|早就有了?|已经买了?|买过|早就买了|有了)"),
     ("want", INTENSITY + r"(?:想买|想要|想换|想试试|想试用|想尝试|想体验|想学|希望收到)"),
     ("like", INTENSITY + r"(?:喜欢|偏爱)"),
@@ -26,8 +26,9 @@ SIGNALS = tuple((kind, re.compile(START + pattern + r"\s*(?P<label>.+)$")) for k
 QUANTITY = re.compile(r"^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\u3400-\u9fffA-Za-z0-9])")
 SUFFIX = re.compile(r"(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$")
 HISTORY = re.compile(r"^(?:我\s*)?(?:以前|之前|原来|从前)")
-NON_ASSERTION = re.compile(r"[\[\]「」『』“”\"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)")
+NON_ASSERTION = re.compile(r"[\x00\[\]「」『』“”\"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)")
 OTHER_RECIPIENT = re.compile(r"送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友)")
+QUOTE_PAIRS = {"“": "”", "「": "」", "『": "』", "‘": "’", '"': '"'}
 CUES = {
     "emotion": {
         "期待": r"(?<!不)(?:好期待|很期待|超期待|特别期待|终于等到)",
@@ -74,22 +75,43 @@ def _term(text: str) -> str:
     return QUANTITY.sub("", SUFFIX.sub("", text)).strip()
 
 
+def _mask_quotations(text: str) -> str:
+    closing = []
+    result = []
+    for character in text:
+        if closing and character == closing[-1]:
+            closing.pop()
+            result.append("\x00")
+        elif character in QUOTE_PAIRS:
+            closing.append(QUOTE_PAIRS[character])
+            result.append("\x00")
+        else:
+            result.append("\x00" if closing else character)
+    return "".join(result)
+
+
+def _terms(raw: str, kind: str) -> list[str]:
+    parts = [_term(part.strip()) for part in re.split(r"、|以及|(?<=.)[和与]", raw)] if kind == "avoid" else []
+    return parts if parts and all(len(keyword(part)) >= 2 for part in parts) else [_term(raw)]
+
+
 def _extract(message: Message):
-    for match in CLAUSE.finditer(message.text):
+    unquoted = _mask_quotations(message.text)
+    for match in CLAUSE.finditer(unquoted):
         clause = match[1].strip()
         if match[2] or not clause or NON_ASSERTION.search(clause):
             continue
         for kind, pattern in SIGNALS:
             signal = pattern.fullmatch(clause)
             if signal:
-                label = _term(signal["label"])
-                if (2 <= len(keyword(label)) <= 34 and not NON_ASSERTION.search(label)
-                        and not (kind == "want" and OTHER_RECIPIENT.search(label))):
-                    yield Observation(kind, label, message, clause[:160], "direct", bool(HISTORY.match(clause)))
+                for label in _terms(signal["label"], kind):
+                    if (2 <= len(keyword(label)) <= 34 and not NON_ASSERTION.search(label)
+                            and not (kind == "want" and OTHER_RECIPIENT.search(label))):
+                        yield Observation(kind, label, message, clause[:160], "direct", bool(HISTORY.match(clause)))
                 break
     for kind, cues in CUES.items():
         for label, pattern in cues.items():
-            candidate = pattern.search(message.text)
+            candidate = pattern.search(unquoted)
             if not candidate:
                 continue
             start = max(0, candidate.start() - 24)
@@ -117,12 +139,12 @@ def _evidence(observations: list[Observation]) -> list[dict]:
 
 
 def _preference(items: list[Observation], counter: list[Observation], status: str) -> dict:
-    latest = max(items, key=_chronological)
-    wish = any(item.kind == "want" for item in items)
-    evidence = _evidence(items)
+    supporting = [item for item in items if item.kind == "want"] or items
+    latest = max(supporting, key=_chronological)
+    evidence = _evidence(supporting)
     return {
-        "label": latest.label, "kind": "want" if wish else latest.kind, "level": latest.level,
-        "status": status, "support_count": len(_distinct(items)), "last_seen": evidence[0]["timestamp"],
+        "label": latest.label, "kind": latest.kind, "level": latest.level,
+        "status": status, "support_count": len(_distinct(supporting)), "last_seen": evidence[0]["timestamp"],
         "evidence": evidence, "counter_evidence": _evidence(counter),
     }
 
@@ -208,10 +230,17 @@ def _profile(messages: list[Message], observations: list[Observation], edits: li
     _review(preferences, edits, role)
     expressions = {kind: {} for kind in EXPRESSIONS}
     for (kind, label), items in by_expression.items():
-        expressions[kind][label] = {
-            "count": len(_distinct(items)), "evidence": _evidence(items),
-            "level": "inferred" if all(item.level == "inferred" for item in items) else "observed",
+        observed = [item for item in items if item.level == "observed"]
+        observed_sources = {item.source.id for item in observed}
+        inferred = [item for item in items if item.level == "inferred" and item.source.id not in observed_sources]
+        primary = observed or inferred
+        entry = {
+            "count": len(_distinct(primary)), "evidence": _evidence(primary),
+            "level": "observed" if observed else "inferred",
         }
+        if observed and inferred:
+            entry["inferred"] = {"count": len(_distinct(inferred)), "evidence": _evidence(inferred)}
+        expressions[kind][label] = entry
     return {
         "message_count": len(messages), "preferences": preferences, "expressions": expressions,
     }
@@ -269,6 +298,6 @@ def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, cata
         latest = max((message.timestamp for message in messages if message.timestamp), default=None)
         result = recommend(profiles["partner"]["preferences"], gift, catalog, latest)
         boundaries = profiles["partner"]["expressions"]["style"].get("表达具体边界")
-        result["delivery_style_evidence"] = boundaries["evidence"] if boundaries else []
+        result["delivery_style_evidence"] = boundaries["evidence"] if boundaries and boundaries["level"] == "observed" else []
         report["gifts"] = result
     return report

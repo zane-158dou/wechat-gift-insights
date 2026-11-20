@@ -45,6 +45,10 @@ def to_markdown(report: dict) -> str:
                 certainty = "，待确认" if item["level"] == "inferred" else ""
                 lines.append(f"- {DIMENSIONS[kind]} · {_inline(label)}（{item['count']} 条{certainty}）。"
                              f"{_details(item['evidence'][:1])}")
+                if "inferred" in item:
+                    tentative = item["inferred"]
+                    lines.append(f"  - 另有 {tentative['count']} 条模型推测待确认。"
+                                 f"{_details(tentative['evidence'][:1])}")
         if not any(profile["expressions"].values()):
             lines.append("所选片段中缺少足够的对话线索。")
         lines.append("")

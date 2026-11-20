@@ -43,7 +43,7 @@ def _batches(messages: tuple[Message, ...]):
     length = 0
     started = None
     for message in messages:
-        text = anonymize(message.text[:800])
+        text = anonymize(message.text)[:800]
         if not text:
             continue
         next_period = started and message.timestamp and message.timestamp - started >= timedelta(days=7)

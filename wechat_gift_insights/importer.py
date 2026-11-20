@@ -16,9 +16,10 @@ MAX_MESSAGES = 60_000
 ROLES = ("self", "partner")
 FORMAT = "wechat-gift-insights"
 STAMP = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
-TEXT_HEADER = re.compile(
-    rf"^(?:\[(?P<bracket>{STAMP})?\]\s*|(?P<stamp>{STAMP})\s+(?:-\s*)?)?"
-    r"(?P<sender>[^:：\[\]<>]{1,48})[:：]\s*(?P<text>.*)$"
+SENDER_TEXT = r"(?P<sender>[^:：\[\]<>]{1,48})[:：]\s*(?P<text>.*)$"
+TEXT_HEADER = re.compile(SENDER_TEXT)
+TIMED_HEADER = re.compile(
+    rf"^(?:\[(?P<bracket>{STAMP})?\]\s*|(?P<stamp>{STAMP})\s+(?:-\s*)?)" + SENDER_TEXT
 )
 BLOCK_HEADER = re.compile(rf"^(?P<stamp>{STAMP})\s+(?P<sender>[^:：\[\]<>]{{1,48}})$")
 NON_TEXT = re.compile(r"^\[(?:图片|视频|语音|表情包?|动画表情|文件|位置|名片|链接|系统消息|通话|已省略长数据)\]")
@@ -26,8 +27,8 @@ TEXT_TYPES = (None, "", 1, "1", "文本", "文本消息", "text")
 PHONE = re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d(?:[- ]?\d){8}(?!\d)")
 CITIZEN_ID = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
-URL = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>\u3000，。！？；、）】]+")
-WECHAT_ID = re.compile(r"(?i)\bwxid_[a-z0-9_]+")
+URL = re.compile(r"(?i)(?<![a-z0-9_])(?:https?://|www\.)[^\s<>\u3000，。！？；、）】]+")
+WECHAT_ID = re.compile(r"(?i)(?<![a-z0-9_])wxid_[a-z0-9_]+")
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,11 @@ class Record:
 
 def parse_timestamp(value: object) -> datetime | None:
     try:
+        if isinstance(value, datetime):
+            return value.astimezone(CHINA_TIME) if value.tzinfo else value.replace(tzinfo=CHINA_TIME)
         if type(value) in (int, float):
+            if value <= 0:
+                return None
             seconds = value / 1000 if abs(value) >= 10**12 else value
             return datetime.fromtimestamp(seconds, CHINA_TIME)
         if not isinstance(value, str) or not value.strip():
@@ -86,14 +91,16 @@ def parse_timestamp(value: object) -> datetime | None:
 
 
 def anonymize(text: str, names=()) -> str:
-    text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf"})
+    text = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in {"Cc", "Cf", "Cs"})
     for pattern, placeholder in (
         (URL, "[网址]"), (EMAIL, "[邮箱]"), (CITIZEN_ID, "[证件号]"),
         (PHONE, "[手机号]"), (WECHAT_ID, "[微信号]"),
     ):
         text = pattern.sub(placeholder, text)
-    for name in sorted(set(names) - {"我", "本人", "对方"}, key=lambda name: (-len(name), name)):
-        if len(name) >= 2:
+    for name in sorted(set(names) - {"", "我", "本人", "对方"}, key=lambda name: (-len(name), name)):
+        if name.isascii():
+            text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", "[昵称]", text)
+        else:
             text = text.replace(name, "[昵称]")
     return text.strip()
 
@@ -130,6 +137,7 @@ def _one_session(sessions: set[str]) -> None:
 
 
 def _text_records(text: str):
+    timed = False
     sender = stamp = None
     start = 0
     parts: list[str] = []
@@ -139,7 +147,11 @@ def _text_records(text: str):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
         header = None
         if not clean.startswith(("#", "↪", ">", "https://", "http://")):
-            header = BLOCK_HEADER.fullmatch(clean) or TEXT_HEADER.fullmatch(clean)
+            header = TIMED_HEADER.fullmatch(clean) or BLOCK_HEADER.fullmatch(clean)
+            if header:
+                timed = True
+            elif not timed:
+                header = TEXT_HEADER.fullmatch(clean)
         if header:
             if sender:
                 yield Record(start, sender, _body("\n".join(parts)), stamp)
@@ -187,7 +199,7 @@ def _csv_records(text: str) -> list[Record]:
     return records
 
 
-def _json_records(document: object) -> list[Record]:
+def _json_records(document: object) -> tuple[list[Record], set[str]]:
     meta = document if isinstance(document, dict) else {}
     session = meta.get("session")
     if _group(meta) or (isinstance(session, dict) and _group(session)):
@@ -197,6 +209,9 @@ def _json_records(document: object) -> list[Record]:
         raise ValueError("请选择单个 WeTrace / WeFlow 会话 JSON，或缩短导出日期。")
     records = []
     sessions = set()
+    identities = {_string(meta.get(key)) for key in ("username", "displayName", "nickname")}
+    if isinstance(session, dict):
+        identities.update(_string(session.get(key)) for key in ("username", "wxid", "displayName", "nickname"))
     for number, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError("聊天 JSON 中有无效消息。")
@@ -207,16 +222,18 @@ def _json_records(document: object) -> list[Record]:
         own = _flag(row.get("isSelf", row.get("isSend")))
         if body and ("isSelf" in row or "isSend" in row) and own is None:
             raise ValueError("聊天 JSON 中有无法识别的发送方向。")
-        sender = next((_string(row[key]) for key in ("senderName", "sender", "senderWxid")
-                       if _string(row.get(key))), "")
-        stamp = next((row[key] for key in ("formattedTime", "datetime", "time", "createTime")
-                      if row.get(key) is not None and row.get(key) != ""), None)
+        names = tuple(filter(None, (_string(row.get(key)) for key in
+                                    ("senderName", "sender", "senderWxid", "senderUsername"))))
+        identities.update(names)
+        sender = names[0] if names else ""
+        stamp = next((parsed for key in ("createTime", "time", "formattedTime", "datetime")
+                      if (parsed := parse_timestamp(row.get(key))) is not None), None)
         records.append(Record(number, sender, body, stamp, own))
     _one_session(sessions)
-    return records
+    return records, identities | sessions
 
 
-def _structured(document: dict) -> Conversation:
+def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
     rows = document.get("messages")
     if document.get("version") != 1 or not isinstance(rows, list) or not 0 < len(rows) <= MAX_MESSAGES:
         raise ValueError("结构化聊天文件的版本或消息列表无效。")
@@ -228,7 +245,7 @@ def _structured(document: dict) -> Conversation:
         if type(source) is not int or not 0 < source <= MAX_INPUT_BYTES:
             raise ValueError("结构化聊天中有无效来源位置。")
         id = f"m{source:06d}"
-        role, text = row.get("role"), anonymize(_body(row.get("text")))
+        role, text = row.get("role"), anonymize(_body(row.get("text")), names)
         if row.get("id") != id or id in messages or role not in ROLES or not text:
             raise ValueError("结构化聊天中有重复或无效的消息。")
         messages[id] = Message(id, role, text, parse_timestamp(row.get("timestamp")), source)
@@ -243,14 +260,16 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
     if not isinstance(text, str) or len(text) > MAX_INPUT_BYTES:
         raise ValueError("聊天内容过大，请按日期拆分。")
     text = text.lstrip("\ufeff")
+    self_name, partner_name = _string(self_name), _string(partner_name)
+    aliases = set()
     if input_format == "json":
         try:
             document = json.loads(text)
         except (ValueError, RecursionError) as exc:
             raise ValueError("聊天 JSON 格式无效。") from exc
         if isinstance(document, dict) and document.get("format") == FORMAT:
-            return _structured(document)
-        records = _json_records(document)
+            return _structured(document, (self_name, partner_name))
+        records, aliases = _json_records(document)
     elif input_format == "csv":
         try:
             records = _csv_records(text)
@@ -265,15 +284,13 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
     candidates = [record for record in records if record.text]
     names = {record.sender for record in candidates if record.sender}
     unmapped = {record.sender for record in candidates if record.own is None}
-    self_name = _string(self_name)
-    partner_name = _string(partner_name)
     if not self_name or self_name == partner_name or len(names) > 2:
         raise ValueError("请确认是双人会话，并指定两位不同的发送者。")
     if not partner_name and "" not in unmapped and self_name in names:
         partner_name = next(iter(unmapped - {self_name}), "")
     if unmapped - ({self_name, partner_name} - {""}):
         raise ValueError("无法确定消息归属。请用 --self-name 和 --partner-name 指定原文昵称。")
-    hidden_names = names | {self_name, partner_name}
+    hidden_names = names | aliases | {self_name, partner_name}
     messages = []
     for record in candidates:
         clean = anonymize(record.text, hidden_names)

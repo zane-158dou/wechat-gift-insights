@@ -39,6 +39,26 @@ class ImportTests(unittest.TestCase):
         self.assertEqual([(m.role, m.text) for m in chat.messages],
                          [("self", "问你件事"), ("partner", "怎么啦")])
 
+    def test_wetrace_timed_messages_keep_colon_bearing_continuation_lines(self):
+        from wechat_gift_insights import parse_chat
+
+        chat = parse_chat(
+            "# 类型: 私聊\n[2026-11-03 20:10] 我: 朋友写的清单\n"
+            "颜色：蓝色\n对方：此处是贴在正文里的内容\n"
+            "[2026-11-03 20:13] 对方: 收到了"
+        )
+        self.assertEqual(len(chat.messages), 2)
+        self.assertEqual(chat.messages[0].text, "朋友写的清单\n颜色：蓝色\n对方：此处是贴在正文里的内容")
+
+    def test_wetrace_desktop_uses_epoch_before_event_display_time(self):
+        from wechat_gift_insights import parse_chat
+
+        chat = parse_chat(json.dumps({"messages": [
+            {"senderName": "我", "isSelf": True, "content": "你好", "type": 1,
+             "createTime": 1_700_000_000, "datetime": "2023-11-14 14:13:20"},
+        ]}), input_format="json")
+        self.assertEqual(chat.messages[0].timestamp.isoformat(), "2023-11-15T06:13:20+08:00")
+
     def test_wetrace_web_json_respects_direction_with_unknown_timestamps(self):
         from wechat_gift_insights.importer import parse_chat
 
@@ -95,12 +115,28 @@ class ImportTests(unittest.TestCase):
     def test_structure_roundtrip_redacts_nicknames_and_contact_details(self):
         from wechat_gift_insights.importer import parse_chat
 
-        chat = parse_chat("我: 阿禾的邮箱是 demo@example.org\n阿禾: 手机 13800138000，链接 https://example.org/a")
+        chat = parse_chat("我: 阿禾的邮箱是 demo@example.org\n"
+                          "阿禾: 手机 13800138000，链接https://example.org/a，微信wxid_test123")
         output = json.dumps(chat.to_dict(), ensure_ascii=False)
-        for secret in ("阿禾", "demo@example.org", "13800138000", "example.org"):
+        for secret in ("阿禾", "demo@example.org", "13800138000", "example.org", "wxid_test123"):
             self.assertNotIn(secret, output)
         copied = parse_chat(output, input_format="json")
         self.assertEqual(copied.messages, chat.messages)
+
+    def test_redacts_exported_ids_single_character_nicknames_and_explicit_names(self):
+        from wechat_gift_insights import parse_chat
+
+        raw = json.dumps({"username": "coffee_alias", "displayName": "满", "messages": [
+            {"senderName": "满", "senderWxid": "coffee_alias", "isSelf": False,
+             "content": "满的微信号是coffee_alias", "type": 1},
+        ]}, ensure_ascii=False)
+        output = parse_chat(raw, input_format="json").to_dict()
+        self.assertNotIn("满", output["messages"][0]["text"])
+        self.assertNotIn("coffee_alias", output["messages"][0]["text"])
+        output["messages"][0]["text"] = "阿禾知道小满喜欢什么"
+        reshaped = parse_chat(json.dumps(output), input_format="json",
+                              self_name="阿禾", partner_name="小满")
+        self.assertEqual(reshaped.messages[0].text, "[昵称]知道[昵称]喜欢什么")
 
 
 class AnalysisTests(unittest.TestCase):
@@ -144,7 +180,8 @@ class AnalysisTests(unittest.TestCase):
         report = analyze(parse_chat(
             "我: 说说近况\n对方: 你想买磨豆机吗？\n对方: 以前喜欢香薰\n"
             "对方: 他说我喜欢咖啡杯\n对方: 我想买的不是围巾\n"
-            "对方: 我说过「我想买耳机」\n对方: 我想买磨豆机就好了",
+            "对方: 我说过「我想买耳机」\n对方: 他说：“我喜欢口红，想买围巾。”\n"
+            "对方: 我想买磨豆机就好了",
         ))
         wanted = {p["label"] for p in report["profiles"]["partner"]["preferences"]
                   if p["kind"] in {"want", "like"} and p["status"] == "active"}
@@ -171,6 +208,18 @@ class AnalysisTests(unittest.TestCase):
         ))
         preferences = report["profiles"]["partner"]["preferences"]
         self.assertEqual({p["label"] for p in preferences}, {"台灯", "便携磨豆机"})
+
+    def test_a_wish_keeps_a_quote_that_explicitly_expresses_the_wish(self):
+        from wechat_gift_insights import analyze, parse_chat
+
+        report = analyze(parse_chat(
+            "我: 想买什么？\n[2026-11-12 20:00] 对方: 我想买咖啡杯\n"
+            "[2026-11-12 20:01] 对方: 我喜欢咖啡杯\n[2026-11-12 20:02] 对方: 喜欢咖啡杯\n"
+            "[2026-11-12 20:03] 对方: 我很喜欢咖啡杯"
+        ))
+        item = report["profiles"]["partner"]["preferences"][0]
+        self.assertEqual(item["kind"], "want")
+        self.assertIn("我想买咖啡杯", [quote["quote"] for quote in item["evidence"]])
 
 
 class GiftTests(unittest.TestCase):
@@ -238,8 +287,43 @@ class GiftTests(unittest.TestCase):
                          ]))
         self.assertEqual([item["id"] for item in report["gifts"]["products"]], ["1001"])
 
+    def test_conjoined_and_emphatic_dislikes_exclude_bundles(self):
+        from wechat_gift_insights import GiftRequest, analyze, parse_chat, parse_catalog
+
+        chat = parse_chat("我: 好\n对方: 我想买咖啡杯。\n对方: 我不喜欢茶叶和香薰。\n"
+                          "对方: 我真的不喜欢浓香香水。")
+        bundles = [
+            self.catalog_row("1001", "咖啡杯", 48, ["咖啡杯"]),
+            self.catalog_row("1002", "咖啡杯加香薰礼盒", 85, ["咖啡杯", "香薰"]),
+            self.catalog_row("1003", "咖啡杯加浓香香水礼盒", 85, ["咖啡杯", "浓香香水"]),
+            self.catalog_row("1004", "咖啡杯加茶叶礼盒", 85, ["咖啡杯", "茶叶"]),
+        ]
+        report = analyze(chat, gift=GiftRequest("生日", 200), catalog=parse_catalog(bundles))
+        self.assertEqual([item["id"] for item in report["gifts"]["products"]], ["1001"])
+
 
 class ModelTests(unittest.TestCase):
+    def test_model_inferences_stay_separate_from_observed_expressions_and_gift_guidance(self):
+        from wechat_gift_insights import GiftRequest, analyze, parse_chat
+        from wechat_gift_insights.analysis import Observation
+
+        class SyntheticModel:
+            def observe(self, messages):
+                reply = messages[-1]
+                return [
+                    Observation("emotion", "开心", reply, "收到啦", "inferred"),
+                    Observation("style", "表达具体边界", reply, "收到啦", "inferred"),
+                ], {"mode": "model-assisted"}
+
+        report = analyze(parse_chat("我: 怎么样？\n对方: 很开心！\n对方: 收到啦"),
+                         gift=GiftRequest("生日", 200), model=SyntheticModel())
+        expressions = report["profiles"]["partner"]["expressions"]
+        self.assertEqual(expressions["emotion"]["开心"]["count"], 1)
+        self.assertEqual(expressions["emotion"]["开心"]["evidence"][0]["quote"], "很开心！")
+        self.assertEqual(expressions["emotion"]["开心"]["inferred"]["evidence"][0]["quote"], "收到啦")
+        self.assertEqual(expressions["style"]["表达具体边界"]["level"], "inferred")
+        self.assertEqual(report["gifts"]["delivery_style_evidence"], [])
+
     def test_endpoint_opt_in_separates_local_and_remote(self):
         from wechat_gift_insights.model import ChatModel
 
@@ -266,6 +350,8 @@ class ModelTests(unittest.TestCase):
                      "quote": "轻量装备真的很方便"},
                     {"message_id": "m000002", "kind": "like", "label": "耳机", "quote": "不存在的引文"},
                     {"message_id": "m999999", "kind": "want", "label": "花束", "quote": "买花"},
+                    {"message_id": "m000002", "kind": "want", "label": "露营炉\ud800",
+                     "quote": "轻量装备真的很方便"},
                 ]}
                 payload = json.dumps({"choices": [{"message": {"content": json.dumps(response)}}]}).encode()
                 self.send_response(200)
@@ -285,7 +371,7 @@ class ModelTests(unittest.TestCase):
         serialized = json.dumps(received, ensure_ascii=False)
         self.assertNotIn("13800138000", serialized)
         self.assertNotIn("小满", serialized)
-        self.assertEqual(report["semantic"]["rejected_observations"], 2)
+        self.assertEqual(report["semantic"]["rejected_observations"], 3)
         self.assertEqual([p["label"] for p in report["profiles"]["partner"]["preferences"]], ["轻量露营"])
         self.assertEqual(report["profiles"]["partner"]["preferences"][0]["level"], "inferred")
 
