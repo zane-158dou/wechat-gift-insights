@@ -20,16 +20,16 @@ EXPRESSIONS = ("emotion", "intent", "style")
 EVIDENCE_LIMIT = 3
 MAX_PROFILE_PREFERENCES = 1000
 CLAUSE = re.compile(r"([^，,。.!！?？；;\n]+)([？?]?)")
-TIME_PREFIX = r"(?:现在|最近|以前|之前|一向|一直|原来|从前)"
+TIME_PREFIX = r"(?:现在|最近|以前|之前|一向|一直|原来|从前|昨天|前天|前几天|上周|上个月|今天|刚刚?)"
 START = rf"^(?:我(?:自己)?\s*)?(?:{TIME_PREFIX}\s*)?(?:我\s*)?"
-INTENSITY = r"(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最)?"
+INTENSITY = r"(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最|才|根本|一点(?:也|都))?"
 SIGNALS = tuple((kind, re.compile(START + pattern + r"\s*(?P<label>.+)$")) for kind, pattern in (
-    ("avoid", INTENSITY + r"(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)"),
-    ("owns", r"(?:我?家里\s*)?(?:已经有了?|早就有了?|已经买了?|买过|早就买了|有了)"),
-    ("want", INTENSITY + r"(?:想买|想要|想换|想试试|想试用|想尝试|想体验|想学|希望收到)"),
+    ("avoid", INTENSITY + r"(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|受不了|别送我|不要送我|不爱)"),
+    ("owns", r"(?:我?家里\s*)?(?:已经有了?|早就有了?|已经买了?|已经下单了?|已经入手了?|买好了|买过|早就买了|入手了|下单了|有了)"),
+    ("want", INTENSITY + r"(?:想买|想要|想换|想试试|想试用|想尝试|想体验|希望收到)"),
     ("like", INTENSITY + r"(?:喜欢|偏爱)"),
 ))
-QUANTITY = re.compile(r"^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\u3400-\u9fffA-Za-z0-9])")
+QUANTITY = re.compile(r"^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个|那种|这种|那类|这类|那些|这些|那个|这个)(?=[\u3400-\u9fffA-Za-z0-9])")
 SUFFIX = re.compile(r"(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$")
 HISTORY = re.compile(r"^(?:我\s*)?(?:以前|之前|原来|从前)")
 NON_ASSERTION = re.compile(r"[\x00\[\]「」『』“”\"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)")
@@ -76,6 +76,51 @@ class Observation:
         }
 
 
+# Constraints whose object precedes the verb (allergies, sensory aversion,
+# "X我已经下单了"). Allergies are always treated as current: a missed allergy
+# can cause harm, an extra review question costs little.
+SELF_PREFIX = r"^(?:(?:但是|不过|但|另外|而且|其实|对了)\s*)*(?:我(?!朋友|爸爸|妈妈|爸|妈|姑|姨|哥|姐|弟|妹|同学|同事|家人)(?:自己)?\s*)?(?:(?:现在|最近|以前|之前|一直|从小|本来|天生)\s*)?"
+EXTRA_SIGNALS = (
+    ("avoid", True, re.compile(SELF_PREFIX + r"(?:对\s*)?(?P<label>[\u3400-\u9fffA-Za-z0-9]{1,12}?)(?:有点|有些|特别|严重|会)?过敏")),
+    ("avoid", True, re.compile(SELF_PREFIX + r"(?:不能吃|吃不了|不能碰|碰不了|忌口)\s*(?P<label>[\u3400-\u9fffA-Za-z0-9]{1,12})")),
+    ("avoid", True, re.compile(SELF_PREFIX + r"(?:一)?吃\s*(?P<label>[\u3400-\u9fffA-Za-z0-9]{1,12}?)\s*(?:就|会)\s*(?:过敏|起疹子|长疹子|脸肿|喉咙肿|呼吸困难)")),
+    ("avoid", False, re.compile(SELF_PREFIX + r"(?:一)?闻(?:到|着)?\s*(?![到着])(?P<label>[\u3400-\u9fffA-Za-z0-9]{2,12}?)\s*(?:就|会)?\s*(?:头疼|头痛|头晕|恶心|难受|打喷嚏)")),
+    ("owns", False, re.compile(r"^(?P<label>[\u3400-\u9fffA-Za-z0-9]{2,12}?)\s*我(?:自己)?\s*(?:(?:昨天|前天|前几天|上周|上个月|今天|刚刚?|早就|已经)\s*)*(?:下单|买|入手)(?:了|好了)")),
+)
+EXTRA_BLOCK = re.compile(r"不|没|别人|你|他|她|是不是|会不会|有没有|吗|呢|^(?:朋友|妈妈|爸爸|我爸|我妈)")
+NOT_ALLERGIC = re.compile(r"不过敏|没(?:有)?过敏|过敏(?:已经)?好了|不会过敏|什么|谁|如果|假如|开玩笑")
+ALLERGEN_FAMILIES = {
+    "坚果": ("坚果", "核桃", "杏仁", "腰果", "开心果", "榛子", "碧根果", "夏威夷果", "松子", "花生", "果仁"),
+    "花生": ("花生", "果仁"), "海鲜": ("海鲜", "虾", "蟹", "贝", "鱼"), "芒果": ("芒果",),
+    "牛奶": ("牛奶", "奶粉", "乳制品", "奶酪", "芝士"), "乳制品": ("牛奶", "奶粉", "乳制品", "奶酪", "芝士"),
+    "鸡蛋": ("鸡蛋", "蛋糕", "蛋卷"), "麸质": ("面包", "饼干", "蛋糕", "麸质"), "小麦": ("面包", "饼干", "蛋糕", "小麦"),
+    "酒精": ("酒", "红酒", "白酒", "啤酒", "酒精"), "花粉": ("鲜花", "花束", "花粉", "永生花"),
+    "香水": ("香水", "香薰", "香氛"), "猫毛": ("猫",), "狗毛": ("狗",),
+}
+
+
+def expand_allergens(labels) -> tuple[str, ...]:
+    """Widen avoid labels to foods and items that commonly contain the allergen."""
+    out = dict.fromkeys(labels)
+    for label in labels:
+        for name, family in ALLERGEN_FAMILIES.items():
+            if keyword(name) in keyword(label):
+                out.update(dict.fromkeys(family))
+    return tuple(out)
+
+
+def _extra(clause: str, message: Message):
+    for kind, allergy, pattern in EXTRA_SIGNALS:
+        found = pattern.match(clause)
+        if not found:
+            continue
+        label = _term(found["label"])
+        if not 1 <= len(keyword(label)) <= 12 or EXTRA_BLOCK.search(label) or NOT_ALLERGIC.search(clause):
+            return
+        yield Observation(kind, label, message, clause[:160], "direct", False if allergy else bool(HISTORY.match(clause)))
+        return
+
+
 def _term(text: str) -> str:
     text = re.split(r"不过|但是|因为|只是", text, maxsplit=1)[0].strip()
     return QUANTITY.sub("", SUFFIX.sub("", text)).strip()
@@ -115,6 +160,8 @@ def _extract(message: Message):
                             and not (kind == "want" and OTHER_RECIPIENT.search(label))):
                         yield Observation(kind, label, message, clause[:160], "direct", bool(HISTORY.match(clause)))
                 break
+        else:
+            yield from _extra(clause, message)
     for kind, cues in CUES.items():
         for label, pattern in cues.items():
             candidate = pattern.search(unquoted)

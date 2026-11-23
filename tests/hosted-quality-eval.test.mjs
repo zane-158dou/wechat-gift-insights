@@ -109,6 +109,9 @@ test('reported model accuracy must distinguish rules, gold replay and externally
 test('real provider runner requires explicit network opt-in and credentials, without making hidden calls',()=>{
  assert.throws(()=>createModelClient({}),/allow-network/);
  assert.throws(()=>createModelClient({allowNetwork:true}),/WGI_EVAL/);
+ assert.doesNotThrow(()=>createModelClient({allowNetwork:true,endpoint:'http://localhost:11434/v1/chat/completions',model:'qwen2.5:0.5b'}));
+ assert.throws(()=>createModelClient({allowNetwork:true,endpoint:'http://example.com/v1/chat/completions',apiKey:'k',model:'m'}),/HTTPS/);
+ assert.throws(()=>createModelClient({allowNetwork:true,endpoint:'https://example.com/v1/chat/completions',model:'m'}),/WGI_EVAL/);
  assert.throws(()=>createModelClient({allowNetwork:true,endpoint:'http://example.test/chat/completions',apiKey:'synthetic-test-key',model:'test'}),/HTTPS/);
 });
 

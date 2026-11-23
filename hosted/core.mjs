@@ -476,11 +476,11 @@ export function conversationSummary(conversation){
     characters:conversation.characters,date_start:first,date_end:last};
 }
 
-const START='^(?:(?:但是|不过|但|另外|而且|其实)\\s*)?(?:我(?:自己)?\\s*)?(?:(?:现在|最近|以前|之前|一向|一直|原来|从前)\\s*)?(?:我\\s*)?';
-const INTENSITY='(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最)?';
+const START='^(?:(?:但是|不过|但|另外|而且|其实)\\s*)?(?:我(?:自己)?\\s*)?(?:(?:现在|最近|以前|之前|一向|一直|原来|从前|昨天|前天|前几天|上周|上个月|今天|刚刚?)\\s*)?(?:我\\s*)?';
+const INTENSITY='(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最|才|根本|一点(?:也|都))?';
 const SIGNALS=[
-  ['avoid',INTENSITY+'(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)'],
-  ['owns','(?:(?:我?家里\\s*)?(?:已经有了?|早就有了?|已有|已经买了?|买过|早就买了|有了)|家里\\s*有)'],
+  ['avoid',INTENSITY+'(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|受不了|别送我|不要送我|不爱)'],
+  ['owns','(?:(?:我?家里\\s*)?(?:已经有了?|早就有了?|已有|已经买了?|已经下单了?|已经入手了?|买好了|买过|早就买了|入手了|下单了|有了)|家里\\s*有)'],
   ['want',INTENSITY+'(?:想买|想要|想换|想试试|想试用|想尝试|想体验|希望收到)'],
   ['like',INTENSITY+'(?:喜欢|偏爱)'],
 ].map(([kind,pattern])=>[kind,new RegExp(START+pattern+'\\s*(.+)$','u')]);
@@ -508,24 +508,55 @@ function ruleFactCandidate(kind,clause,label){
   if(!RULE_FIRST_PERSON.test(clause)&&!(kind==='owns'&&RULE_HOME.test(clause)))return false;
   if(!label||label.length>24||RULE_NON_SELF_LABEL.test(label)||RULE_NON_FACT.test(clause)||RULE_NON_FACT.test(label))return false;
   if((kind==='owns'||kind==='want')&&(RULE_NON_OBJECT.test(label)||RULE_ABSTRACT_ENDING.test(label)))return false;
-  if(/[？?]/u.test(clause)||/(?:吗|么|呢|吗呀|对吧)$/u.test(clause))return false;
+  if(/[？?]/u.test(clause)||/(?:吗|么|吗呀|对吧)$/u.test(clause)||/呢$/u.test(clause)&&!/(?:才不|才没|根本不)/u.test(clause))return false;
   if(/(?:送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友))/u.test(label))return false;
   if(kind==='like'&&/^(?:的|就是|不就是|等于|是因为|源于)/u.test(label))return false;
   return true;
 }
 
-function term(raw){return raw.split(/不过|但是|因为|只是/u,1)[0].trim().replace(/(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$/u,'').replace(/^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\p{L}\p{N}])/u,'').trim();}
+/* Safety and colloquial constraints whose object precedes the verb. They are
+ * still unverified rule candidates, but avoid/owns candidates are held as
+ * pending constraints that block matching gifts until the user reviews them.
+ * Allergies are treated as current even when phrased in the past, because a
+ * missed allergy can cause real harm while an extra question costs little. */
+const RULE_SELF_PREFIX='^(?:(?:但是|不过|但|另外|而且|其实|对了)\\s*)*(?:我(?!朋友|爸爸|妈妈|爸|妈|姑|姨|哥|姐|弟|妹|同学|同事|家人)(?:自己)?\\s*)?(?:(?:现在|最近|以前|之前|一直|从小|本来|天生)\\s*)?';
+const RULE_EXTRA=[
+  ['avoid','allergy',new RegExp(RULE_SELF_PREFIX+'(?:对\\s*)?([\\p{L}\\p{N}]{1,12}?)(?:有点|有些|特别|严重|会)?过敏','u')],
+  ['avoid','allergy',new RegExp(RULE_SELF_PREFIX+'(?:不能吃|吃不了|不能碰|碰不了|忌口)\\s*([\\p{L}\\p{N}]{1,12})','u')],
+  ['avoid','allergy',new RegExp(RULE_SELF_PREFIX+'(?:一)?吃\\s*([\\p{L}\\p{N}]{1,12}?)\\s*(?:就|会)\\s*(?:过敏|起疹子|长疹子|脸肿|喉咙肿|呼吸困难)','u')],
+  ['avoid','sensory',new RegExp(RULE_SELF_PREFIX+'(?:一)?闻(?:到|着)?\\s*(?![到着])([\\p{L}\\p{N}]{2,12}?)\\s*(?:就|会)?\\s*(?:头疼|头痛|头晕|恶心|难受|打喷嚏)','u')],
+  ['owns','object-first',/^([\p{L}\p{N}]{2,12}?)\s*我(?:自己)?\s*(?:(?:昨天|前天|前几天|上周|上个月|今天|刚刚?|早就|已经)\s*)*(?:下单|买|入手)(?:了|好了)/u],
+];
+const RULE_EXTRA_BLOCK=/(?:不|没|别人|你|他|她|是不是|会不会|有没有|吗|呢)/u;
+function* extraObservations(clause,message){
+  for(const [kind,tag,pattern] of RULE_EXTRA){
+    const found=pattern.exec(clause);if(!found)continue;
+    const label=term(found[1]);
+    if(keyword(label).length<1||keyword(label).length>12||RULE_NON_SELF_LABEL.test(label)||RULE_EXTRA_BLOCK.test(label)||RULE_NON_FACT.test(clause))continue;
+    if(/(?:不过敏|没(?:有)?过敏|过敏(?:已经)?好了|不会过敏)/u.test(clause))continue;
+    if(tag==='object-first'&&(RULE_NON_OBJECT.test(label)||RULE_ABSTRACT_ENDING.test(label)))continue;
+    yield {kind,label,message_id:message.id,quote:clause.slice(0,160),level:'inferred',source:'rules',historical:tag==='allergy'?false:HISTORY.test(clause),...(tag==='allergy'?{safety:'allergy'}:{})};
+    return;
+  }
+}
+/* Gifts that commonly contain an allergen. Used only to widen exclusions. */
+const ALLERGEN_FAMILIES={坚果:['坚果','核桃','杏仁','腰果','开心果','榛子','碧根果','夏威夷果','松子','花生','果仁'],花生:['花生','果仁'],海鲜:['海鲜','虾','蟹','贝','鱼'],芒果:['芒果'],牛奶:['牛奶','奶粉','乳制品','奶酪','芝士'],乳制品:['牛奶','奶粉','乳制品','奶酪','芝士'],鸡蛋:['鸡蛋','蛋糕','蛋卷'],麸质:['面包','饼干','蛋糕','麸质'],小麦:['面包','饼干','蛋糕','小麦'],酒精:['酒','红酒','白酒','啤酒','酒精'],花粉:['鲜花','花束','花粉','永生花'],香水:['香水','香薰','香氛'],猫毛:['猫'],狗毛:['狗']};
+export function expandAllergens(labels){const out=new Set(labels);for(const label of labels){const k=keyword(label);for(const [name,family] of Object.entries(ALLERGEN_FAMILIES))if(k.includes(keyword(name)))for(const item of family)out.add(item);}return [...out];}
+
+function term(raw){return raw.split(/不过|但是|因为|只是/u,1)[0].trim().replace(/(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$/u,'').replace(/^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\p{L}\p{N}])/u,'').replace(/^(?:那种|这种|那类|这类|那些|这些|那个|这个)(?=[\p{L}\p{N}])/u,'').trim();}
 export function* extractObservations(message){
   const text=maskQuotes(message.text),clauses=/([^，,。.!！?？；;\n]+)([？?]?)/gu;let match;
   while((match=clauses.exec(text))){
     const clause=match[1].trim();if(match[2]||!clause||NON_ASSERTION.test(clause))continue;
-    for(const [kind,pattern] of SIGNALS){const signal=pattern.exec(clause);if(!signal)continue;
+    let signalled=false;
+    for(const [kind,pattern] of SIGNALS){const signal=pattern.exec(clause);if(!signal)continue;signalled=true;
       const split=kind==='avoid'?signal[1].split(/、|以及|(?<=.)[和与]/u).map(term):[];
       const labels=split.length&&split.every(label=>keyword(label).length>=2)?split:[term(signal[1])];
       for(const label of labels)if(keyword(label).length>=2&&keyword(label).length<=24&&!NON_ASSERTION.test(label)&&ruleFactCandidate(kind,clause,label))
         yield {kind,label,message_id:message.id,quote:clause.slice(0,160),level:'inferred',source:'rules',historical:HISTORY.test(clause)};
       break;
     }
+    if(!signalled)yield* extraObservations(clause,message);
   }
   for(const [kind,cues] of Object.entries(CUES))for(const [label,pattern] of Object.entries(cues)){const found=pattern.exec(text);if(found)yield {kind,label,message_id:message.id,quote:message.text.slice(Math.max(0,found.index-24),Math.min(message.text.length,found.index+found[0].length+36)).trim(),level:'inferred',source:'rules'};}
 }
@@ -598,13 +629,13 @@ export async function analyzeConversation(conversation,{onProgress=()=>{},cancel
         add(observation,message);
         if(!observation.historical&&['owns','avoid'].includes(observation.kind)){
           const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);
-          if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unverified-rule',reason:'本地规则只发现可能的限制，未确认真实含义；请核对后再选礼。',evidence:[]});}
+          if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unverified-rule',reason:observation.safety==='allergy'?'原话提到过敏或不能吃；涉及的食品与相近成分已暂停推荐，请核对。':'本地规则只发现可能的限制，未确认真实含义；请核对后再选礼。',evidence:[]});}
           const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
         }
         continue;
       }
       if(!observation.historical&&['owns','avoid'].includes(observation.kind)&&!modelFactKeys.has(message.id+':'+observation.kind+':'+keyword(observation.label))){
-        const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unreconciled-rule',reason:'基础扫描发现约束，模型本轮未确认；核对前暂缓相关候选。',evidence:[]});}
+        const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unreconciled-rule',reason:observation.safety==='allergy'?'原话提到过敏或不能吃，模型本轮未确认；涉及的食品与相近成分已暂停推荐，请核对。':'基础扫描发现约束，模型本轮未确认；核对前暂缓相关候选。',evidence:[]});}
         const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
       }
     }
@@ -743,7 +774,7 @@ function answerEdits(report,gift){
 export function recommendForReport(baseReport,rawGift,catalog=[]){
   const gift=validateGift(rawGift);let report=reviewReport(baseReport,[],gift.recipient);const extra=answerEdits(report,gift);if(extra.length)report=reviewReport(report,extra,gift.recipient);
   if(report.profiles[gift.recipient].limits?.hard_constraints_omitted)throw new Error('部分限制条件超出分析容量；请缩短日期范围后重新分析，再生成选礼建议。');
-  const preferences=report.profiles[gift.recipient].preferences,direct=preferences.filter(p=>['direct','user_confirmed'].includes(p.level)&&p.status!=='historical'),blocked=[...new Set([...gift.exclude,...(report.profiles[gift.recipient].unresolved_constraints||[]).map(c=>c.label),...direct.filter(p=>['avoid','owns'].includes(p.kind)||p.status==='conflicted').map(p=>p.label)])],positive=direct.filter(p=>['want','like'].includes(p.kind)&&p.status!=='conflicted'&&!blockedBy(blocked,[p.label])).sort((a,b)=>priority(b)-priority(a));
+  const preferences=report.profiles[gift.recipient].preferences,direct=preferences.filter(p=>['direct','user_confirmed'].includes(p.level)&&p.status!=='historical'),blocked=[...new Set([...gift.exclude,...(report.profiles[gift.recipient].unresolved_constraints||[]).map(c=>c.label),...direct.filter(p=>['avoid','owns'].includes(p.kind)||p.status==='conflicted').map(p=>p.label),...expandAllergens([...(report.profiles[gift.recipient].unresolved_constraints||[]).filter(c=>c.kind==='avoid').map(c=>c.label),...direct.filter(p=>p.kind==='avoid').map(p=>p.label)])])],positive=direct.filter(p=>['want','like'].includes(p.kind)&&p.status!=='conflicted'&&!blockedBy(blocked,[p.label])).sort((a,b)=>priority(b)-priority(a));
   const products=parseCatalog(catalog),ranked=[],blockedKeys=blocked.map(keyword),blockedComponents=componentKeys().filter(component=>blockedKeys.some(key=>key.includes(component)));for(const product of products){
     const fields=[product.name,...product.tags].map(keyword);
     if(!product.available||product.price_cny>gift.budget||gift.deliver_by&&product.estimated_delivery&&product.estimated_delivery>gift.deliver_by||product.occasions.length&&!product.occasions.some(occasion=>keyword(occasion)===keyword(gift.occasion))||blockedKeys.some(term=>fields.some(field=>field.includes(term)))||blockedComponents.some(term=>fields.some(field=>field.includes(term))))continue;
