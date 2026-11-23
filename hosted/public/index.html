@@ -57,8 +57,8 @@
             <label id="dropzone" class="dropzone" for="chat-file">
               <span class="upload-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M9 12l7-7 7 7M16 5v16M5 21v6h22v-6"/></svg></span>
               <strong id="upload-title">点击选择文件，或拖到这里</strong>
-              <span id="upload-caption">TXT · CSV · JSON · HTML &nbsp; / &nbsp; 最大 32 MiB</span>
-              <input id="chat-file" type="file" accept=".txt,.csv,.json,.html,.htm,text/plain,text/csv,application/json,text/html">
+              <span id="upload-caption">TXT · CSV · JSON · HTML（≤32 MiB） · Wetrace ZIP（≤512 MiB，仅读取聊天 JSON）</span>
+              <input id="chat-file" type="file" accept=".txt,.csv,.json,.html,.htm,.zip,text/plain,text/csv,application/json,text/html,application/zip">
             </label>
             <div id="file-summary" class="file-summary hidden" role="status"><div><strong id="file-summary-name"></strong><p id="file-summary-detail"></p></div><button id="remove-upload" type="button" class="text-button">换成粘贴文本</button></div>
             <div class="field-row text-topline"><label for="chat-text">或者粘贴聊天文本</label><select id="input-format" aria-label="聊天内容格式"><option value="txt">TXT 文本</option><option value="csv">CSV 表格</option><option value="json">JSON 数据</option><option value="html">HTML 网页</option></select></div>

@@ -468,8 +468,12 @@ async function inspect(signal, announce = true) {
   if (state.inspectedRevision === state.sourceRevision && state.inspected) { if (announce) applyInspection(state.inspected, true); return state.inspected; }
   let payload; let transfer = [];
   if (state.sourceFile) {
-    const buffer = await state.sourceFile.arrayBuffer(); checkAbort(signal);
-    payload = { format: state.sourceFormat, buffer }; transfer = [buffer];
+    if(state.sourceFormat==='zip'){
+      payload={format:'zip',file:state.sourceFile}; // The worker reads only chats/*.json via File.slice().
+    }else{
+      const buffer=await state.sourceFile.arrayBuffer();checkAbort(signal);
+      payload={format:state.sourceFormat,buffer};transfer=[buffer];
+    }
   } else {
     const text = $("#chat-text").value;
     if (!text.trim()) throw new Error("请先上传聊天文件、粘贴文本，或使用虚构样例。");
@@ -481,15 +485,15 @@ async function inspect(signal, announce = true) {
 async function importFile(file) {
   if (!file || state.busy) return;
   const extension = file.name.split(".").pop().toLowerCase(), format = extension === "htm" ? "html" : extension;
-  if (!["txt", "csv", "json", "html"].includes(format)) { notify("请选择 TXT、CSV、JSON 或 HTML 聊天文件。", true); return; }
-  const limit = state.config?.limits?.max_input_bytes || 32 * 1024 * 1024;
-  if (file.size > limit) { notify(`当前支持最大 ${Math.round(limit / 1048576)} MiB 的聊天文件，请按日期分段导出后导入。`, true); return; }
+  if (!["txt", "csv", "json", "html","zip"].includes(format)) { notify("请选择 TXT、CSV、JSON、HTML 或 Wetrace ZIP 聊天文件。", true); return; }
+  const limit = format==='zip'?512*1024*1024:(state.config?.limits?.max_input_bytes || 32 * 1024 * 1024);
+  if (file.size > limit) { notify(`当前${format==='zip'?'ZIP':'文件'}最多支持 ${Math.round(limit / 1048576)} MiB；ZIP 只读取其中的聊天 JSON，不处理媒体。`, true); return; }
   state.sourceFile = file; state.sourceFormat = format;
   $("#chat-text").value = ""; $("#input-format").value = format; fileMode(true); invalidatePreview();
   $("#file-summary-name").textContent = file.name;
   $("#file-summary-detail").textContent = `${(file.size / 1048576).toFixed(2)} MiB · ${format.toUpperCase()} · 正在后台读取`;
   $("#upload-title").textContent = "更换聊天文件"; $("#upload-caption").textContent = "文件内容不会整份填入页面，长聊天可逐页预览";
-  await busy("正在读取聊天文件", "在独立后台线程识别文件，页面会保持响应。", async signal => {
+  await busy("正在读取聊天文件", format==='zip'?"仅从 ZIP 内读取 chats/*.json，不处理媒体和联系人文件。":"在独立后台线程识别文件，页面会保持响应。", async signal => {
     const data = await inspect(signal, false);
     $("#file-summary-detail").textContent = `${(file.size / 1048576).toFixed(2)} MiB · ${Number(data.message_count || 0).toLocaleString("zh-CN")} 条候选消息 · ${format.toUpperCase()}`;
     notify(`已读取 ${file.name}。请确认双方昵称，并勾选双方同意后生成预览。${list(data.warnings).length ? " " + data.warnings.join(" ") : ""}`);

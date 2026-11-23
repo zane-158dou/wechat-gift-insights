@@ -90,10 +90,44 @@ function rowRecord(row,index) {
   if (type!==undefined && ![1,'1','','text','文本','文本消息'].includes(type)) text='';
   return {row:index,sender:clean(pick(row,SENDER)),text:body(text),stamp:timestamp(pick(row,STAMP)),own:direction(row),session:clean(row.talker || row.session)};
 }
+/** Wetrace/微迹 JSON export adapter: original senderName is authoritative.
+ * The export's isSelf field may be uniformly false and is NEVER used here.
+ * Media and third-party quotes are excluded from inferred preferences.
+ */
+function parseWetraceJSON(doc){
+  if(!Array.isArray(doc.messages)||doc.messageCount!==doc.messages.length)
+    throw new Error('Wetrace 导出消息数量与清单不一致，请重新导出完整 JSON。');
+  if(doc.type && /group|chatroom|群聊/iu.test(doc.type))
+    throw new Error('当前只支持双人私聊，不能导入群聊。');
+  checkSize(doc.messages);
+  return doc.messages.map((item,index)=>{
+    if(!record(item))throw new Error('Wetrace 消息内容无效。');
+    const sender=clean(item.senderName);
+    const unknown=!sender||sender==='未知';
+    const kind=clean(item.typeName);
+    let value='';
+    if(!unknown){
+      if(kind==='text')value=item.content;
+      else if(kind==='type_244813135921')value=record(item.extra)?item.extra.replyText:'';
+      else if(kind==='voice')value=record(item.extra)?item.extra.transcription:'';
+    }
+    return {row:index+1,sender:unknown?'':sender,text:typeof value==='string'?body(value):'',
+      stamp:timestamp(item.createTime??item.datetime),own:null,session:'',
+      unknown_sender:unknown,unsupported_media:!unknown&&!['text','type_244813135921','voice'].includes(kind),
+      wetrace:true};
+  });
+}
+function isWetraceJSON(doc){
+  return record(doc)&&Array.isArray(doc.messages)&&typeof doc.messageCount==='number'&&
+    typeof doc.exportedAt==='string'&&doc.messages.length>0&&record(doc.messages[0])&&
+    typeof doc.messages[0].typeName==='string'&&Object.hasOwn(doc.messages[0],'senderName');
+}
+
 function parseJSON(text) {
   let doc;
   try { doc=JSON.parse(text); } catch { throw new Error('JSON 格式无效。'); }
   if (record(doc)) checkGroup(doc);
+  if(isWetraceJSON(doc))return parseWetraceJSON(doc);
   let rows=Array.isArray(doc)?doc:record(doc)?doc.messages ?? doc.data:null;
   if (record(rows)) rows=rows.messages;
   if (!Array.isArray(rows)) throw new Error('JSON 须为消息数组或包含 messages 数组。');
@@ -335,6 +369,7 @@ export function inspectRecords(records,format='txt'){
   const warnings=[];
   if(missing.length)warnings.push('有 '+missing.length+' 条消息既没有发送者字段，也没有可辨认的发送方向；仅填写聊天昵称不能自动恢复归属。');
   else if(!self&&!has_direction)warnings.push('请明确选择哪位发送者是你，不会把第一位自动当作本人。');
+  if(records.some(r=>r.wetrace))warnings.push('Wetrace 原始 isSelf 字段可能全部为 false；已使用每条消息 senderName 识别发言人。请确认哪个昵称是你。引用回复仅保留 replyText。');
   const unknown_sender_count=records.filter(r=>r.unknown_sender).length;
   const unsupported_media_count=records.filter(r=>r.unsupported_media).length;
   if(unknown_sender_count)warnings.push('有 '+unknown_sender_count+' 条发送者为“未知”的消息已排除，避免错误地将其归到任意一方。');
