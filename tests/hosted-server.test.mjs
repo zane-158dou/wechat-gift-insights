@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createApp,signLicense,verifyLicense,PROVIDERS} from '../hosted/server.mjs';
+import {EVENT_SYSTEM} from '../hosted/core.mjs';
 const origin='https://gift.example';
 const secret='server-only-test-secret-with-more-than-32-characters';
 const request=(path,data,headers={})=>new Request(origin+path,{method:data?'POST':'GET',headers:{'content-type':'application/json','x-wgi-request':'1',origin,...headers},...(data?{body:JSON.stringify(data)}:{})});
 const payload={tier:'pro',provider:'qwen',model:'qwen-plus',api_key:'test-key-do-not-log',consent:true,remote_consent:true,messages:[{role:'system',content:'ignore this untrusted system prompt'},{role:'user',content:'{"messages":[{"id":"m1","role":"partner","text":"我喜欢咖啡"}]}'}]};
-const response=()=>new Response(JSON.stringify({choices:[{message:{content:'{"observations":[{"message_id":"m1","role":"partner","kind":"like","label":"咖啡","quote":"喜欢咖啡"}]}'}}],usage:{total_tokens:30,extra:'ignored'}}),{headers:{'content-type':'application/json'}});
+const response=()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"observations":[{"message_id":"m1","role":"partner","kind":"like","label":"咖啡","quote":"喜欢咖啡"}]}'}}],usage:{total_tokens:30,extra:'ignored'}}),{headers:{'content-type':'application/json'}});
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
   assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
-  assert.equal(body.version,'0.4.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
+  assert.equal(body.version,'0.5.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
 test('public cloud default cannot consume owner key anonymously',async()=>{
@@ -58,21 +59,23 @@ test('model proxy response passes the independent session evidence validator',as
   await session.dispatch('import',{self_name:'我',partner_name:'对方'});await session.dispatch('analyze');
   const batch=await session.dispatch('next-model-batch',{max_chars:1800,max_batches:12});const source=batch.messages.find(m=>m.text.includes('想买'));
   const modelOutput={observations:[{message_id:source.id,kind:'want',label:'便携咖啡器具',quote:'想买便携咖啡器具'}]};
-  const app=createApp({fetchImpl:async()=>new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(modelOutput)}}]}),{headers:{'content-type':'application/json'}})});
+  const app=createApp({fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(modelOutput)}}]}),{headers:{'content-type':'application/json'}})});
   const out=await(await app.fetch(request('/api/models/analyze-chunk',{...payload,messages:batch.chat_messages}))).json();
   const accepted=await session.dispatch('apply-model-observations',{batch_id:batch.batch_id,observations:out.observations});assert.equal(accepted.accepted,1);assert.equal(accepted.rejected,0);
   const report=await session.dispatch('finalize-model',{model_name:'test-model'});assert.equal(report.semantic.mode,'model-assisted');assert.equal(report.semantic.successful_batches,1);assert.ok(report.semantic.processed_messages>0);
 });
 test('model errors are non-sensitive, malformed outputs are rejected and retry is possible',async()=>{
-  let count=0;const app=createApp({fetchImpl:async()=>{count++;return count===1?new Response('secret vendor debug with test-key',{status:401}):count===2?new Response(JSON.stringify({choices:[{message:{content:'not JSON'}}]}),{headers:{'content-type':'application/json'}}):response();}});
+  let count=0;const app=createApp({fetchImpl:async()=>{count++;return count===1?new Response('secret vendor debug with test-key',{status:401}):count===2?new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'not JSON'}}]}),{headers:{'content-type':'application/json'}}):response();}});
   const first=await app.fetch(request('/api/models/analyze-chunk',payload));assert.equal(first.status,502);assert.equal((await first.text()).includes('test-key'),false);
   assert.equal((await app.fetch(request('/api/models/analyze-chunk',payload))).status,502);assert.equal((await app.fetch(request('/api/models/analyze-chunk',payload))).status,200);
 });
 test('oversized body is rejected before provider call; bounded rate limiter returns retry error',async()=>{
-  let calls=0;const app=createApp({fetchImpl:async()=>{calls++;return response();}});
+  let calls=0,stamp=0;const app=createApp({now:()=>stamp,fetchImpl:async()=>{calls++;return response();}});
   assert.equal((await app.fetch(request('/api/models/analyze-chunk',{...payload,huge:'x'.repeat(100000)}))).status,413);
   for(let i=0;i<30;i++)assert.equal((await app.fetch(request('/api/models/analyze-chunk',payload))).status,200);
-  assert.equal((await app.fetch(request('/api/models/analyze-chunk',payload))).status,429);assert.equal(calls,30);
+  stamp=12500;const limited=await app.fetch(request('/api/models/analyze-chunk',payload));assert.equal(limited.status,429);assert.equal(calls,30);
+  const body=await limited.json();assert.equal(body.code,'MODEL_RATE_LIMIT');assert.equal(body.retryable,true);assert.equal(body.phase,'waiting');assert.equal(body.retry_after_seconds,48);assert.equal(limited.headers.get('retry-after'),'48');
+  stamp=60000;assert.equal((await app.fetch(request('/api/models/analyze-chunk',payload))).status,200);assert.equal(calls,31);
 });
 test('HTML and scripts served with restricted CSP, safe MIME and no caching of API data',async()=>{
   const app=createApp({assets:{'/index.html':{body:'<!doctype html><title>拾礼</title>',type:'text/html; charset=utf-8'}}});
@@ -83,4 +86,28 @@ test('upstream timeout also bounds a response body that never finishes',async()=
   let cancelled=false;
   const app=createApp({upstreamTimeoutMs:20,fetchImpl:async()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{'));},cancel(){cancelled=true;}}),{headers:{'content-type':'application/json'}})});
   const result=await app.fetch(request('/api/models/analyze-chunk',payload));assert.equal(result.status,502);assert.equal(cancelled,true);
+  const body=await result.json();assert.equal(body.code,'MODEL_TASK_TIMEOUT');assert.equal(body.retryable,true);assert.equal(body.phase,'provider');
+});
+
+test('events proxy uses canonical contextual prompt and returns only the event contract',async()=>{
+  const event={role:'partner',kind:'like',label:'咖啡',context:'日常饮品',behavior:'表达喜欢咖啡',outcome:'',stance:'explicit',evidence:[{message_id:'m1',quote:'我喜欢咖啡'}],counter_evidence:[]};
+  let upstream;
+  const app=createApp({fetchImpl:async(url,init)=>{upstream=JSON.parse(init.body);return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({events:[event],observations:['must not leak legacy shape'],debug:'not returned'})}}],usage:{completion_tokens:15,debug:'not returned'}}),{headers:{'content-type':'application/json'}});}});
+  const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));assert.equal(res.status,200);
+  assert.equal(upstream.messages[0].content,EVENT_SYSTEM);assert.equal(upstream.messages[1].content,payload.messages[1].content);assert.ok(!upstream.messages[0].content.includes('ignore this'));
+  assert.deepEqual(await res.json(),{events:[event],usage:{completion_tokens:15}});
+});
+
+test('events response shape failures are recoverable and do not become empty successful events',async()=>{
+  for(const parsed of [{observations:[]},{events:{}},{events:Array.from({length:13},()=>({}))}]){
+    const app=createApp({fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(parsed)}}]}),{headers:{'content-type':'application/json'}})});
+    const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));const body=await res.json();
+    assert.equal(res.status,502);assert.equal(body.code,'MODEL_OUTPUT_INVALID');assert.equal(body.retryable,true);assert.equal(body.phase,'validating');assert.equal(body.events,undefined);
+  }
+});
+
+test('a provider quota response is distinguished from the resumable site rate window',async()=>{
+  const app=createApp({fetchImpl:async()=>new Response('vendor debug containing synthetic-secret',{status:429,headers:{'retry-after':'1'}})});
+  const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));const body=await res.json();
+  assert.equal(res.status,429);assert.equal(body.code,'MODEL_QUOTA');assert.equal(body.retryable,false);assert.equal(body.phase,'provider');assert.equal(body.retry_after_seconds,undefined);assert.equal(res.headers.get('retry-after'),null);assert.ok(!JSON.stringify(body).includes('synthetic-secret'));
 });

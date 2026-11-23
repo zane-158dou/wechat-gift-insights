@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {schemaForTask} from '../hosted/model-json-schemas.mjs';
 
 test('free model JSON mode always receives a serialized schema string',()=>{
-  for(const task of ['extract','synthesis']){
+  for(const task of ['extract','events','synthesis','preflight']){
     const schema=schemaForTask(task);
     assert.equal(typeof schema,'string');
     const parsed=JSON.parse(schema);
@@ -11,6 +11,13 @@ test('free model JSON mode always receives a serialized schema string',()=>{
     assert.equal(parsed.additionalProperties,false);
   }
   assert.throws(()=>schemaForTask('toString'),/Unsupported model task/);
+});
+test('event schema requires contextual behavior, polarity and traceable counterevidence',()=>{
+  const item=JSON.parse(schemaForTask('events')).properties.events.items;
+  assert.deepEqual(item.properties.role.enum,['self','partner']);
+  for(const key of ['kind','label','context','behavior','outcome','stance','evidence','counter_evidence'])assert.ok(item.required.includes(key));
+  assert.deepEqual(item.properties.stance.enum,['explicit','inferred','historical']);
+  assert.deepEqual(item.properties.evidence.items.required,['message_id','quote']);
 });
 test('extraction JSON grammar constrains evidence fields',()=>{
   const schema=JSON.parse(schemaForTask('extract'));

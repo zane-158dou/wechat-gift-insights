@@ -1,6 +1,6 @@
 /** Stateless Cloudflare Worker / Node-compatible server. Never stores chat or model keys. */
-import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM} from './core.mjs';
-const APP_VERSION = '0.4.0';
+import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
+const APP_VERSION = '0.5.0';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-chat',url:'https://api.deepseek.com/chat/completions'},
@@ -13,7 +13,7 @@ const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src
 const HEADERS = {'x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':CSP,'permissions-policy':'camera=(), microphone=(), geolocation=()'};
 const encoder = new TextEncoder();
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-class AppError extends Error {constructor(message,status=400){super(message);this.status=status;}}
+class AppError extends Error {constructor(message,status=400,code='',retryable=false,phase=''){super(message);this.status=status;this.code=code;this.retryable=retryable;this.phase=phase;}}
 const json = (value,status=200,headers={}) => new Response(JSON.stringify(value),{status,headers:{...HEADERS,'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 function identity(request){const id=request.headers.get('oai-authenticated-user-id');return id&&/^[\w:.@-]{1,200}$/.test(id)?{signed_in:true,id}:{signed_in:false};}
 function unbase64(value){const binary=atob(value.replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(binary,c=>c.charCodeAt(0));}
@@ -45,7 +45,7 @@ async function boundedJSON(request,max=96*1024,signal){
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max){await reader.cancel();throw new AppError('请求内容过大，请按小片段分析。',413);}chunks.push(value);}}
   finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
-  if(signal?.aborted)throw new AppError('模型服务响应超时，请稍后重试。',502);
+  if(signal?.aborted)throw new AppError('模型服务响应超时，已完成片段保留。可以拆小当前片段后继续。',502,'MODEL_TASK_TIMEOUT',true,'provider');
   const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
   try{const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!object(value))throw 0;return value;}
   catch{throw new AppError('请求须为有效 JSON 对象。');}
@@ -64,21 +64,21 @@ function modelData(payload,synthesis){
     input=messages.filter(m=>m.role==='user').map(m=>m.content).join('\n');
   }else if(synthesis&&object(payload.profiles))input=JSON.stringify({profiles:payload.profiles});
   else throw new AppError('缺少待分析片段。');
-  if(!input||input.length>(synthesis?28000:16000))throw new AppError('本次片段过长，请减少单批消息。',413);
-  return [{role:'system',content:synthesis?SYNTHESIZE:EXTRACT},{role:'user',content:input}];
+  if(!input||input.length>(synthesis?28000:16000))throw new AppError('本次片段过长，请减少单批消息。',413,'MODEL_INPUT_TOO_LARGE',true,'input');
+  return [{role:'system',content:synthesis?SYNTHESIZE:payload.task==='events'?EVENT_SYSTEM:EXTRACT},{role:'user',content:input}];
 }
 export function parseModelJSON(content){
-  if(typeof content!=='string'||content.length>60000)throw new AppError('模型返回内容不符合结构要求，请重试。',502);
+  if(typeof content!=='string'||content.length>60000)throw new AppError('模型返回内容不符合结构要求，请重试。',502,'MODEL_OUTPUT_INVALID',true,'validating');
   let raw=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
   try{const parsed=JSON.parse(raw);if(!object(parsed))throw 0;return parsed;}
-  catch{throw new AppError('模型没有返回有效的结构化结果；已保留本地线索。',502);}
+  catch{throw new AppError('模型没有返回有效的结构化结果；已保留其他片段，将尝试拆小。',502,'MODEL_OUTPUT_INVALID',true,'validating');}
 }
 export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,crypt=globalThis.crypto,upstreamTimeoutMs=75000}={}){
   const rates=new Map();let active=0;
   function rateLimit(key){
     const stamp=now();let value=rates.get(key);
     if(!value||stamp-value.started>=60000)value={started:stamp,count:0};
-    if(value.count>=30)throw new AppError('请求较频繁，请一分钟后重试。',429);
+    if(value.count>=30)throw Object.assign(new AppError('本轮已达到站点请求频率，等待后会继续当前片段。',429,'MODEL_RATE_LIMIT',true,'waiting'),{retryAfterSeconds:Math.max(1,Math.ceil((value.started+60000-stamp)/1000))});
     if(rates.size>=4000)for(const [k,v]of rates){if(stamp-v.started>=60000)rates.delete(k);}
     if(!rates.has(key)&&rates.size>=6000)throw new AppError('服务繁忙，请稍后重试。',503);
     value.count++;rates.set(key,value);
@@ -91,8 +91,8 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
       const license=proMode==='licensed'?await verifyLicense(licenseCookie(request),env.WGI_LICENSE_SECRET,user.id,now(),crypt):null;
       const cloud=Boolean(env.WGI_FREE_CLOUD_ENABLED==='1'&&env.WGI_MODEL_API_KEY&&user.signed_in);
       if(request.method==='GET'&&path==='/api/config')return json({
-        version:APP_VERSION,free:{mode:cloud?'cloud':'browser',name:cloud?'默认云端模型':'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?6000:1800,max_batch_messages:cloud?40:20,max_batches:12},
-        pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:6000,max_batch_messages:40,max_batches:12},
+        version:APP_VERSION,free:{mode:cloud?'cloud':'browser',name:cloud?'默认云端模型':'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?5000:1800,max_batch_messages:cloud?24:8,max_batches:12,full_analysis:true,pipeline:'events-v2'},
+        pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:5000,max_batch_messages:24,max_batches:12,full_analysis:true,pipeline:'events-v2'},
         user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,preview_page:100},
       });
       if(request.method==='GET'&&path==='/api/health')return json({status:'ok',version:APP_VERSION});
@@ -129,17 +129,22 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
         const abort=()=>timeout.abort();request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)timeout.abort();
         try{
           let response;
-          try{response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify({model,messages,temperature:0.1,max_tokens:synthesis?2400:1600,response_format:{type:'json_object'}})});}
-          catch{throw new AppError('模型服务暂时不可用或请求超时。请检查网络、供应商和密钥后重试。',502);}
+          try{response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify({model,messages,temperature:0.1,max_tokens:synthesis?1800:data.task==='events'?1400:1600,response_format:{type:'json_object'}})});}
+          catch{throw new AppError('模型服务连接中断或当前片段响应超时；已完成的片段保留。',502,'MODEL_TASK_TIMEOUT',true,'provider');}
           finally{apiKey=null;}
-          if(!response.ok){await response.body?.cancel();throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502);}
+          if(!response.ok){await response.body?.cancel();throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
           const output=await boundedJSON(response,128*1024,timeout.signal);
           const choice=output.choices?.[0];
-          if(choice?.finish_reason==='length')throw new AppError('模型输出达到长度限制，当前片段未计为成功；已保留其他线索，请重试或更换模型。',502);
+          if(choice?.finish_reason==='length')throw new AppError('模型输出未完整，当前片段未计为成功；已保留其他片段，将尝试拆小后重读。',502,'MODEL_OUTPUT_TRUNCATED',true,'generating');
           if(choice?.finish_reason==='content_filter'||choice?.message?.refusal)throw new AppError('模型服务未完成此片段的分析；已保留其他线索。',502);
+          if(choice?.finish_reason!=='stop')throw new AppError('模型输出未正常结束，当前片段未计为成功；已保留其他片段，可以重试。',502,'MODEL_STREAM_INTERRUPTED',true,'generating');
           const parsed=parseModelJSON(choice?.message?.content);
           const usage=Object.fromEntries(Object.entries(output.usage||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens'].includes(k)&&Number.isFinite(v)));
           if(synthesis){if(!object(parsed.profiles))throw new AppError('模型未返回双方画像结构。',502);return json({profiles:parsed.profiles,usage});}
+          if(data.task==='events'){
+            if(!Array.isArray(parsed.events)||parsed.events.length>12)throw new AppError('模型未返回有效的事件列表，将尝试拆小片段。',502,'MODEL_OUTPUT_INVALID',true,'validating');
+            return json({events:parsed.events,usage});
+          }
           if(!Array.isArray(parsed.observations))throw new AppError('模型未返回线索列表。',502);
           return json({observations:parsed.observations.slice(0,200),usage});
         }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);active--;}
@@ -148,6 +153,9 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
       const assetPath=path==='/'?'/index.html':path;
       const asset=Object.hasOwn(assets,assetPath)?assets[assetPath]:null;if(!asset)throw new AppError('页面不存在。',404);
       return new Response(request.method==='HEAD'?null:asset.body,{headers:{...HEADERS,'content-type':asset.type,'cache-control':path.endsWith('.html')||path==='/'?'no-store':'no-cache'}});
-    }catch(error){return json({error:error instanceof AppError?error.message:'服务暂时不可用，请稍后重试。'},error instanceof AppError?error.status:500);}
+    }catch(error){
+      const known=error instanceof AppError,retryAfter=known&&Number.isFinite(error.retryAfterSeconds)?Math.max(1,Math.ceil(error.retryAfterSeconds)):null;
+      return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});
+    }
   }};
 }

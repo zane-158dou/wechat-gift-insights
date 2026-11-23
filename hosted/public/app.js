@@ -42,6 +42,7 @@ function preferenceCard(role, preference) {
   return node("article", { class: `preference ${preference.level}` },
     node("div", { class: "preference-top" }, node("span", { class: "preference-title", text: preference.label }), tags),
     evidence(preference.evidence), evidence(preference.counter_evidence, true),
+    preference.source === "model-event" ? node("p", { class: "field-hint", text: "模型依据原话识别；引用来源已核对，语义解释仍请你确认。" }) : null,
     preference.level === "user_confirmed" && !list(preference.evidence).length ? node("p", { class: "field-hint", text: "由用户补充，不冒充聊天中出现过的原话。" }) : null, actions);
 }
 
@@ -58,7 +59,20 @@ function observation(item, fallback) {
   return node("div", { class: "observation" }, node("h5", { text: label }),
     node("span", { class: `tag ${levelClass(item.level)}`, text: LEVEL_NAMES[item.level] || "对话观察" }),
     item.context && item.behavior ? node("p", { text: `当${item.context}时：${item.behavior}` }) : detail && detail !== label ? node("p", { text: detail }) : null,
-    evidence(item.evidence), evidence(item.counter_evidence, true));
+    item.session_count || item.independent_sessions ? node("p", { class: "field-hint", text: `来自 ${item.session_count || item.independent_sessions} 次独立会话${item.day_count || item.evidence_days ? `，跨 ${item.day_count || item.evidence_days} 天` : ""}。${item.scope_note || item.note || ""}` }) : null,
+    evidence(item.evidence), evidence(item.counter_evidence, true),
+    ["model", "model-event"].includes(item.source) && !list(item.counter_evidence).length ? node("p", { class: "field-hint", text: "本次已读片段中未附相反线索，不代表其他情境下也成立。" }) : null);
+}
+
+function eventCard(item) {
+  const stance = item.stance === "explicit" ? "本人明确表达" : item.stance === "historical" ? "过往情境" : "情境推测 · 待确认";
+  const details = node("dl", { class: "event-facts" });
+  for (const [key, title] of [["context", "发生情境"], ["behavior", "表达或行动"], ["outcome", "结果与反馈"]]) {
+    details.append(node("dt", { text: title }), node("dd", { text: item[key] || "原话未说明" }));
+  }
+  return node("article", { class: "event-card" },
+    node("div", { class: "preference-top" }, node("h5", { text: item.label || "一次聊天事件" }), node("span", { class: `tag ${item.stance === "inferred" ? "inferred" : "neutral"}`, text: stance })),
+    details, evidence(item.evidence), evidence(item.counter_evidence, true));
 }
 
 function renderProfiles() {
@@ -68,7 +82,7 @@ function renderProfiles() {
   const modelUsed = semantic.mode === "model-assisted" || semantic.mode === "llm";
   const modelAttempted = Boolean(semantic.total_batches || semantic.failed_batches);
   const total = report.conversation?.message_count || 0;
-  const synthesisLabels = { complete: "画像归纳完成", partial: "画像归纳部分完成", failed: "画像归纳失败，保留已核验线索", no_evidence: "证据不足，未进行画像归纳", skipped_limit: "归纳内容超限，未执行第二阶段", not_supported: "当前模型未提供第二阶段归纳" };
+  const synthesisLabels = { complete: "画像归纳完成", partial: "画像归纳部分完成", failed: "画像归纳失败，保留已核验事件", no_evidence: "跨会话证据不足，暂不归纳稳定倾向", skipped_limit: "归纳内容超限，未执行最后阶段", not_supported: "当前模型未提供画像归纳" };
   const covered = semantic.model_messages_processed ?? semantic.processed_messages ?? semantic.messages_fully_processed ?? semantic.messages_considered ?? 0;
   const fullyCovered = semantic.model_messages_fully_processed ?? semantic.messages_fully_processed;
   const totalChars = semantic.chars_total ?? semantic.total_chars;
@@ -78,10 +92,12 @@ function renderProfiles() {
   if (modelUsed && totalChars != null) coverage += ` · 模型字符处理 ${Number(processedChars).toLocaleString("zh-CN")} / ${Number(totalChars).toLocaleString("zh-CN")}`;
   if (modelUsed && semantic.unprocessed_chars) coverage += ` · ${Number(semantic.unprocessed_chars).toLocaleString("zh-CN")} 字符未完成处理`;
   if (modelUsed && semantic.omitted_chars) coverage += ` · ${Number(semantic.omitted_chars).toLocaleString("zh-CN")} 字符未进行模型处理`;
+  if (semantic.pipeline === "events-v2") coverage += ` · ${semantic.session_count || semantic.total_sessions || 0} 次会话 · ${semantic.accepted_events || 0} 条已核对来源的事件`;
+  if (semantic.rejected_observations) coverage += ` · ${semantic.rejected_observations} 条结果未通过来源核验，相关规则预览保留`;
   const synthesisStatus = semantic.synthesis?.status;
   if (modelUsed && synthesisLabels[synthesisStatus]) coverage += ` · ${synthesisLabels[synthesisStatus]}`;
   if (modelUsed && semantic.synthesis?.evidence_count != null) coverage += ` · 归纳输入 ${semantic.synthesis.evidence_count} 条原话${semantic.synthesis.evidence_omitted ? `，另有 ${semantic.synthesis.evidence_omitted} 条原话未进入归纳` : ""}`;
-  const stageLabels = { complete: "已完成", partial: "部分完成", failed: "未完成", needs_review: "待你确认", no_evidence: "证据不足", skipped_limit: "超限跳过", not_configured: "规则模式", not_supported: "未启用" };
+  const stageLabels = { complete: "已完成", partial: "部分完成", failed: "未完成", pending: "待完成", needs_review: "待你确认", no_evidence: "证据不足", insufficient_evidence: "证据不足", skipped_limit: "超限跳过", not_configured: "规则模式", not_supported: "未启用" };
   replace("#analysis-summary", node("div", {}, node("strong", { text: `从 ${total} 条聊天里，整理你们各自的偏好` }), node("p", { text: `${coverage}。画像根据当前片段生成，不能代替完整的个人了解。` }),
     list(report.stages).length ? node("div", { class: "report-stages" }, ...report.stages.map(stage => node("span", { class: `stage-chip ${stage.status === "failed" ? "failed" : ""}`, title: stage.detail || "", text: `${stage.title || stage.id} · ${stageLabels[stage.status] || stage.status || ""}` }))) : null),
     node("span", { class: `tag ${modelUsed && !semantic.failed_batches && synthesisStatus !== "failed" ? "confirmed" : "neutral"}`, text: modelUsed ? semantic.failed_batches || synthesisStatus === "failed" ? "模型部分步骤未完成 · 可查看保留线索" : "分阶段分析 · 原话可追溯" : modelAttempted ? "模型尚未完成 · 基础线索可用" : "基础线索预览 · 未调用模型" }));
@@ -92,13 +108,19 @@ function renderProfiles() {
       const preferences = list(profile.preferences).filter(item => item.kind === kind);
       body.append(category(KIND_NAMES[kind], index + 1, preferences.length ? preferences.map(item => preferenceCard(role, item)) : [node("p", { class: "empty-insight", text: kind === "owns" ? "暂无明确的已有物品线索，可以手动补充。" : "这段聊天里还没有足够明确的线索。" })], preferences.length));
     }
+    const unresolved = list(profile.unresolved_constraints);
+    if (unresolved.length) body.append(category("购买前需要核对", 5, [node("p", { class: "coverage-warning", text: `基础扫描发现可能的已有物品或忌讳，模型尚未明确解释。涉及这些物品的推荐会先暂停，确认或移除后再选。${profile.limits?.unresolved_constraints_omitted ? `此处展示 ${unresolved.length} 项，另外 ${profile.limits.unresolved_constraints_omitted} 项仍保留在会话中参与筛选。` : ""}` }), ...unresolved.map(item => preferenceCard(role, { ...item, level: "inferred" }))], unresolved.length));
     const expressions = [];
     for (const [kind, name] of [["style", "表达方式"], ["intent", "沟通意图"], ["emotion", "情绪表达"]]) {
       for (const [label, item] of Object.entries(profile.expressions?.[kind] || {})) expressions.push(observation({ ...item, label: `${name} · ${label}` }));
     }
     body.append(category("沟通与表达", 5, expressions.length ? expressions : [node("p", { class: "empty-insight", text: "表达习惯暂不明确，需要更多相关情境。" })]));
-    const behaviorItems = [...list(profile.behavior_patterns), ...list(profile.personality_hypotheses)];
-    body.append(category("情境中的行为倾向", 6, behaviorItems.length ? behaviorItems.map(item => observation(item)) : [node("p", { class: "empty-insight", text: "证据不足，暂不判断稳定的性格倾向。" })]));
+    const events = list(profile.events || report.events?.[role]);
+    if (events.length) body.append(category("从聊天中还原的事件", 6, [node("p", { class: "field-hint", text: `模型结合前后对话归纳。原话与发言人已核对；情境、行动和结果的解释仍可能有误。${profile.limits?.events_omitted ? `共识别 ${profile.limits.events_found} 个事件，此处展示最近 ${events.length} 个；其余已参与本次汇总。` : ""}` }), ...events.map(eventCard)], events.length));
+    const behaviorItems = list(profile.behavior_patterns);
+    body.append(category("情境中的行为", 7, behaviorItems.length ? behaviorItems.map(item => observation(item)) : [node("p", { class: "empty-insight", text: "还没有足够的相关情境，暂不概括行为模式。" })]));
+    const longitudinal = list(profile.personality_hypotheses);
+    body.append(category("跨会话的长期倾向", 8, longitudinal.length ? longitudinal.map(item => observation(item)) : [node("p", { class: "empty-insight", text: "需要跨不同会话的重复证据。一次情绪、一次客套或几条短回复不足以判断性格。" })]));
     body.append(category("适合的送礼方式", 7, list(profile.gifting_style).length ? profile.gifting_style.map(item => observation(item)) : [node("p", { class: "empty-insight", text: "暂时无法确认是否喜欢惊喜、公开庆祝或私下送礼。" })]));
     if (list(profile.unknowns).length) body.append(category("还需要了解", 8, [node("ul", { class: "unknown-list" }, ...profile.unknowns.map(item => node("li", { text: labelOf(item) })))]));
     return node("article", { class: `panel profile-card ${role}` },
@@ -109,6 +131,8 @@ function renderProfiles() {
   replace("#profiles", ...profiles);
   const notes = [...new Set([report.limits?.note, ...Object.values(report.profiles || {}).map(profile => profile.limits?.note)].filter(Boolean))];
   if (modelUsed && semantic.selection_strategy) notes.unshift(semantic.selection_strategy);
+  if (semantic.interpretation_note) notes.push(semantic.interpretation_note);
+  if (semantic.plan_truncated) notes.push("本次计划达到处理上限，剩余内容未进入模型。请按日期拆分文件后继续，不要把当前报告当作完整画像。");
   for (const note of notes) $("#analysis-summary").append(node("p", { class: "field-hint", text: note }));
   renderRelationship(report);
 }
@@ -253,7 +277,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ROLES = { self: "我", partner: "对方", both: "双方" };
 const KIND_NAMES = { want: "明确愿望", like: "兴趣偏好", owns: "已经拥有", avoid: "不喜欢与忌讳" };
 const LEVEL_NAMES = { direct: "本人表达", observed: "对话观察", inferred: "推测 · 待确认", user_confirmed: "用户已确认" };
-const STATUS_NAMES = { conflicted: "存在冲突", historical: "过往偏好", changed: "偏好有变化" };
+const STATUS_NAMES = { conflicted: "存在冲突", historical: "过往偏好", changed: "偏好有变化", needs_review: "购买前核对" };
 const PAGE_SIZE = 30;
 const PROVIDER_DEFAULTS = { qwen: "qwen-plus", deepseek: "deepseek-chat", openai: "gpt-4.1-mini" };
 const state = {
@@ -333,7 +357,8 @@ async function api(path, payload, { signal } = {}) {
   try { data = await response.json(); } catch { throw new Error("服务暂时没有返回可读取的结果，请稍后重试。聊天仍留在本次浏览器会话中。"); }
   if (!response.ok) {
     const error = new Error(typeof data.error === "string" ? data.error : data.error?.message || data.detail || `请求未完成（${response.status}）。`);
-    error.code = data.code || data.error?.code; error.status = response.status; throw error;
+    error.code = data.code || data.error?.code; error.status = response.status;
+    error.phase = data.phase; error.retryable = Boolean(data.retryable); error.retryAfterSeconds = data.retry_after_seconds; throw error;
   }
   return data;
 }
@@ -389,7 +414,7 @@ async function busy(title, description, action, retry = null) {
   const controller = state.activeController, generation = state.generation;
   const focused = document.activeElement;
   $("#busy-title").textContent = title; $("#busy-description").textContent = description;
-  $("#busy-progress").removeAttribute("value"); $("#busy-detail").textContent = "";
+  $("#busy-progress").removeAttribute("value"); $("#busy-detail").textContent = ""; $("#busy-model-detail").textContent = "";
   $(".site-shell").inert = true; show("#busy-overlay"); $("#cancel-task").focus();
   try { await action(controller.signal, generation); return true; }
   catch (error) {
@@ -650,7 +675,7 @@ function modelIdentity() {
     tier: "free", provider: state.config?.free?.mode === "cloud" ? "default-cloud" : "browser", model: state.config?.free?.name || "默认模型",
   };
 }
-function modelSignature() { return JSON.stringify(modelIdentity()); }
+function modelSignature() { return JSON.stringify({ ...modelIdentity(), scope: $("#analysis-scope")?.value || "all" }); }
 function refreshModelOptions() {
   const free = state.config?.free || {}, pro = state.config?.pro || {};
   const chosen = state.plan === "pro";
@@ -659,7 +684,9 @@ function refreshModelOptions() {
   $("#model-badge").textContent = chosen ? proAvailable() ? state.custom.apiKey ? state.custom.model : "待填写模型密钥" : "尚未获得高级版权限" : available ? free.name || "默认模型可用" : "免费基础分析可用";
   $("#model-badge").className = `tag ${available ? "confirmed" : "neutral"}`;
   const maxBatches = chosen ? pro.max_batches || 12 : free.max_batches || 12;
-  const scope = `先扫描全部聊天，再按偏好线索与时间分布精读最多 ${maxBatches} 段。报告会说明模型的实际阅读范围。`;
+  const full = ($("#analysis-scope")?.value || "all") === "all";
+  const scope = full ? "按会话先后分段阅读，提取事件，再结合原话与相反线索归纳画像。完成范围随进度显示。" : `先扫描全部聊天，再选最多 ${maxBatches} 个包含上下文的片段试读；试读不能代表完整聊天。`;
+  $("#analysis-scope-note").textContent = full ? "完整分析会逐段阅读。长聊天需要较长时间，可以暂停后从已完成的位置继续；关闭或刷新页面会清除进度。" : "重点试读用于先体验效果，未被模型阅读的内容只作规则预览。要分析长期变化，请选择完整分段分析。";
   const fallbackReason = state.freeModelIssue || (!state.config ? "暂时无法读取模型服务状态。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行免费模型。" : "默认模型暂时不可用。");
   $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 你可以直接生成免费基础报告，整理明确愿望、喜好和忌讳，再继续选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
   $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : available ? "开始免费模型分析" : "生成免费基础报告";
@@ -688,7 +715,7 @@ function renderModelDialog() {
   $("#activate-pro").disabled = requiresSignIn;
   $("#pro-signin-note").textContent = state.conversation || state.sourceReport ? "登录会离开此页面。如已生成报告，请先导出；聊天文件需要在登录后重新导入。" : "登录后可在当前账户中验证高级版激活码。";
   $("#activation-note").textContent = pro.payment_configured ? "激活结果以当前账户的服务端权限为准。" : "当前没有在线付款入口。已有激活码可以在这里启用。";
-  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行默认模型。免费基础分析仍可直接使用，报告会明确标注没有调用大模型。" : `免费模型每轮精读最多 ${free.max_batches || 12} 段聊天；全部记录仍会参与基础线索扫描。`;
+  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行默认模型。免费基础分析仍可直接使用，报告会明确标注没有调用大模型。" : "先用一个不含聊天的短任务检测设备，再开始分段分析。支持完整阅读或重点试读；轻量模型的理解结果需要你核对。";
   $("#save-model-settings").disabled = custom ? !proAvailable() : false;
 }
 function openModelSettings() {
@@ -723,6 +750,15 @@ async function activatePro() {
   finally { button.disabled = Boolean(state.config?.pro?.mode === "licensed" && !state.config?.user?.signed_in); }
 }
 function loadDefaultRuntime() { return import("/model-runtime.mjs"); }
+function inferenceProgress(update = {}) {
+  if (!state.busy) return;
+  const names = { tokenizing: "正在检查片段长度", prefill: "正在读取当前片段", generating: "正在生成结构化结果", validating: "正在校验结果格式", retrying: "正在调整输出格式", preflight: "正在执行短任务预检", ready: "短任务预检通过" };
+  const label = names[update.phase] || update.text || update.message || "模型正在准备";
+  const elapsed = Number.isFinite(update.elapsed_ms) ? ` · ${Math.floor(update.elapsed_ms / 1000)} 秒` : "";
+  const generated = Number.isFinite(update.generated_chars) ? ` · 已生成 ${update.generated_chars} 字符` : "";
+  const tokens = Number.isFinite(update.completion_tokens) ? ` · ${update.completion_tokens} 个输出 token` : "";
+  $("#busy-model-detail").textContent = `${label}${elapsed}${generated}${tokens}`;
+}
 async function localEngine(signal) {
   checkAbort(signal);
   if (state.localEngine && !state.localEngine.disposed) return state.localEngine;
@@ -739,7 +775,9 @@ async function localEngine(signal) {
       onProgress: update => {
         if (signal.aborted || generation !== state.generation || state.localEnginePromise !== pending) return;
         const ratio = typeof update === "number" ? update : update?.progress;
-        progress("正在下载与初始化免费模型", typeof update === "string" ? update : update?.text || update?.message || "首次准备可能需要几分钟。", Number.isFinite(ratio) ? ratio : null, 1);
+        const checking = update?.phase && update.phase !== "download" && update.phase !== "initializing";
+        progress(checking ? "正在检查免费模型能否实际完成任务" : "正在下载与初始化免费模型", checking ? "使用不含聊天内容的小任务预检。通过后才开始读取你的聊天片段。" : typeof update === "string" ? update : update?.text || update?.message || "首次准备可能需要几分钟。", Number.isFinite(ratio) ? ratio : null, 1);
+        if (checking) inferenceProgress(update);
       },
     });
     }).then(async engine => {
@@ -765,17 +803,43 @@ function parseModelJSON(raw) {
 function modelRequestFields() {
   return { tier: state.plan, ...(state.plan === "pro" ? { provider: state.custom.provider, model: state.custom.model, api_key: state.custom.apiKey } : {}), consent: true, remote_consent: true };
 }
+async function remoteModelRequest(path, payload, signal) {
+  // A site rate window is recoverable without re-reading successful segments.
+  // Provider quota/authentication failures stay actionable and are not retried.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    checkAbort(signal);
+    try { return await api(path, payload, { signal }); }
+    catch (error) {
+      if (attempt || error.code !== "MODEL_RATE_LIMIT") throw error;
+      const seconds = Math.max(1, Math.min(65, Number(error.retryAfterSeconds) || 60));
+      const until = Date.now() + seconds * 1000;
+      while (Date.now() < until) {
+        checkAbort(signal);
+        $("#busy-model-detail").textContent = `正在等待站点请求频率恢复 · ${Math.ceil((until - Date.now()) / 1000)} 秒后继续；已完成片段保留。`;
+        await new Promise((resolve, reject) => {
+          const finish = () => { signal?.removeEventListener("abort", cancel); resolve(); };
+          const timer = setTimeout(finish, Math.min(1000, Math.max(1, until - Date.now())));
+          const cancel = () => { clearTimeout(timer); signal?.removeEventListener("abort", cancel); reject(abortError()); };
+          signal?.addEventListener("abort", cancel, { once: true });
+          if (signal?.aborted) cancel();
+        });
+      }
+    }
+  }
+}
 async function completeBatch(batch, signal) {
   if (!modelIsRemote()) {
     const engine = await localEngine(signal); checkAbort(signal);
-    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 900, task: 'extract' })); checkAbort(signal);
-    const observations = Array.isArray(result) ? result : result.observations;
-    if (!Array.isArray(observations)) throw new Error("模型没有返回可核对的偏好线索，该片段可以稍后重试。");
-    return observations;
+    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 512, task: batch.task || "events", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); checkAbort(signal);
+    const field = batch.task === "extract" ? "observations" : "events";
+    if (!Array.isArray(result[field])) { const error = new Error("模型没有返回可核对的事件，该片段将尝试拆小后重读。"); error.code = "MODEL_OUTPUT_INVALID"; error.retryable = true; throw error; }
+    return { [field]: result[field] };
   }
-  const result = await api("/api/models/analyze-chunk", { ...modelRequestFields(), messages: batch.chat_messages }, { signal });
-  if (!Array.isArray(result.observations)) throw new Error("模型服务没有返回结构化线索，请稍后重试。");
-  return result.observations;
+  $("#busy-model-detail").textContent = "正在等待所选模型服务返回当前片段；不会把等待时间当作推理完成度。";
+  const result = await remoteModelRequest("/api/models/analyze-chunk", { ...modelRequestFields(), task: batch.task || "events", messages: batch.chat_messages }, signal);
+  const field = batch.task === "extract" ? "observations" : "events";
+  if (!Array.isArray(result[field])) throw new Error("模型服务没有返回结构化事件，请稍后重试。");
+  return { [field]: result[field] };
 }
 function acceptReport(report, reset = true) {
   state.sourceReport = report; state.partialReport = report; state.latestReport = null; state.reviewedCache = null;
@@ -793,7 +857,8 @@ function renderResume() {
   const canResume = Boolean(run && !run.finished && run.signature === modelSignature());
   show("#resume-analysis", canResume && Boolean(state.conversation));
   show("#report-retry", canResume && Boolean(state.sourceReport));
-  const detail = run ? `${run.completed || 0} 个片段已完成模型处理${run.failedCursors.length ? `，${run.failedCursors.length} 个片段需重试` : ""}。${run.completed ? "已核验的模型线索与基础线索均已保留。" : "基础线索已整理好；目前没有成功完成的大模型结果。"}你可以重试，也可以确认当前线索后继续选礼。${run.lastError ? ` 原因：${run.lastError}` : ""}` : "";
+  const failed = run?.failedCount ?? run?.failedCursors?.length ?? 0;
+  const detail = run ? `${run.completed || 0} / ${run.totalBatches || "待规划"} 个片段已完成${failed ? `，${failed} 个片段需重试` : ""}${run.splits ? `，已自动拆小 ${run.splits} 次` : ""}。${run.completed ? "继续时会跳过成功片段；已核对来源的事件和原话仍保留。" : "目前尚未取得有效的大模型结果。"}关闭或刷新页面会清除进度。${run.lastError ? ` 原因：${run.lastError}` : ""}` : "";
   $("#resume-description").textContent = detail; $("#report-retry-copy").textContent = detail;
   $("#view-partial-button").disabled = !state.partialReport;
 }
@@ -807,7 +872,7 @@ async function analyze(mode = "model", resume = false) {
   }
   if (mode === "model" && state.plan === "free") state.freeModelIssue = null;
   const fresh = !(resume && state.modelRun && state.modelRun.signature === modelSignature());
-  await busy(mode === "rules" ? "正在整理基础线索" : "正在生成有依据的双方画像", mode === "rules" ? "在浏览器后台扫描全部保留的聊天，提取明确偏好。此模式不调用 LLM。" : "先扫描全部聊天，再逐段精读重点线索，最后核对原话证据。", async (signal, generation) => {
+  await busy(mode === "rules" ? "正在整理基础线索" : "正在生成有依据的双方画像", mode === "rules" ? "在浏览器后台扫描全部保留的聊天，提取明确偏好。此模式不调用 LLM。" : "按会话整理上下文，再提取事件、核对原话，最后归纳跨会话的行为与偏好。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
     await flushMessageEdits(); checkAbort(signal);
     if (mode === "rules" || fresh) invalidateAnalysis();
@@ -821,50 +886,76 @@ async function analyze(mode = "model", resume = false) {
     if (fresh) {
       const baseline = await workerCall("analyze", {}, { signal }); checkAbort(signal);
       state.partialReport = baseline;
-      state.modelRun = { signature: modelSignature(), cursor: 0, completed: 0, failedCursors: [], done: false, finished: false, synthesisDone: false, lastError: "", ...modelIdentity(),
-        options: { selection: "priority", max_batches: settings.max_batches || 12, max_chars: settings.max_batch_chars || (modelIsRemote() ? 6000 : 1800), max_messages: settings.max_batch_messages || (modelIsRemote() ? 40 : 20) } };
+      const full = ($("#analysis-scope")?.value || "all") === "all";
+      state.modelRun = { signature: modelSignature(), cursor: 0, completed: 0, failedCursors: [], failedCount: 0, totalBatches: 0, splits: 0, done: false, finished: false, synthesisDone: false, synthesisRoles: {}, lastError: "", ...modelIdentity(),
+        options: { pipeline: "events-v2", selection: full ? "all" : "priority", max_batches: full ? 131072 : settings.max_batches || 12, max_chars: settings.max_batch_chars || (modelIsRemote() ? 5000 : 1800), max_messages: settings.max_batch_messages || (modelIsRemote() ? 24 : 8) } };
     }
-    const run = state.modelRun; const retryQueue = [...run.failedCursors];
+    const run = state.modelRun;
     let report = null, interrupted = false, synthesisError = null, consecutiveFailures = 0;
+    async function updateRun() {
+      const status = await workerCall("model-status");
+      if (status.available) {
+        run.completed = status.successful_batches; run.failedCount = status.failed_batches;
+        run.failedCursors = list(status.failures).map(item => item.index); run.totalBatches = status.total_batches;
+      }
+      return status;
+    }
     try {
-      while (retryQueue.length || !run.done) {
+      // The probe contains synthetic text only, and must complete before the
+      // first private fragment is handed to the default model.
+      if (!modelIsRemote()) { const engine = await localEngine(signal); checkAbort(signal); run.preflight = engine.preflight || null; }
+      run.cursor = 0; run.done = false;
+      while (!run.done) {
         checkAbort(signal);
-        const retrying = retryQueue.length > 0, cursor = retrying ? retryQueue.shift() : run.cursor;
-        const batch = await workerCall("next-model-batch", { ...run.options, cursor }, { signal });
-        if (batch.done) { if (!retrying) run.done = true; continue; }
-        progress(`模型正在精读第 ${Number(batch.index ?? cursor) + 1} / ${batch.total_batches || run.options.max_batches} 段`, `全部 ${Number(batch.total_messages || state.conversation.message_count).toLocaleString("zh-CN")} 条聊天已参与基础扫描。模型结果还会核对原始消息编号与引文。`, run.completed, batch.total_batches || run.options.max_batches);
+        const batch = await workerCall("next-model-batch", { ...run.options, cursor: run.cursor, retry_failed: true }, { signal });
+        if (batch.done) { run.done = true; await updateRun(); break; }
+        run.totalBatches = batch.total_batches;
+        progress(`正在阅读会话片段 ${Number(batch.index ?? run.cursor) + 1} / ${batch.total_batches}`, `已完成 ${run.completed} 段${run.splits ? ` · 已自动拆小 ${run.splits} 次` : ""}。每条事件都要核对发言人、原话和时间；进度条只表示已完成片段。`, run.completed, batch.total_batches);
+        $("#busy-model-detail").textContent = "";
         try {
-          const observations = await completeBatch(batch, signal); checkAbort(signal);
-          await workerCall("apply-model-observations", { batch_id: batch.batch_id, observations }, { signal });
-          if (!retrying) run.completed++;
-          else if (run.failedCursors.includes(cursor)) run.completed++;
-          run.failedCursors = run.failedCursors.filter(value => value !== cursor); consecutiveFailures = 0;
+          const output = await completeBatch(batch, signal); checkAbort(signal);
+          const checked = await workerCall("apply-model-observations", { batch_id: batch.batch_id, ...output }, { signal });
+          if (checked.failed || checked.rejected > 0 && checked.accepted === 0) { const error = new Error(checked.reason || "本段事件没有通过原话或归属核验，将拆小后重读。"); error.code = checked.code || "MODEL_OUTPUT_INVALID"; error.retryable = true; throw error; }
+          run.synthesisDone = false; run.synthesisRoles = {}; run.cursor = batch.next_cursor; consecutiveFailures = 0;
+          await updateRun();
         } catch (error) {
           if (error.name === "AbortError" || signal.aborted) throw abortError();
           run.lastError = safeModelError(error);
-          await workerCall("apply-model-observations", { batch_id: batch.batch_id, observations: [], failed: true });
-          if (!run.failedCursors.includes(cursor)) run.failedCursors.push(cursor);
+          await workerCall("apply-model-observations", { batch_id: batch.batch_id, events: [], failed: true, code: error.code || "MODEL_REQUEST_FAILED", reason: run.lastError });
           consecutiveFailures++;
-          if (!retrying) run.cursor = batch.next_cursor;
-          if ([401, 402, 403, 429].includes(error.status) || error.code === "MODEL_UNAVAILABLE" || consecutiveFailures >= 2) throw error;
+          const canSplit = error.retryable || /TIMEOUT|OUTPUT_INVALID|OUTPUT_TRUNCATED|INPUT_TOO_LARGE/.test(error.code || "");
+          let split = null;
+          if (canSplit) split = await workerCall("split-model-batch", { batch_id: batch.batch_id, code: error.code, reason: run.lastError });
+          if (split?.split) { run.splits++; run.cursor = split.next_cursor; }
+          else run.cursor = batch.next_cursor;
+          await updateRun();
+          if ([401, 402, 403, 429].includes(error.status) || /MODEL_UNAVAILABLE|MODEL_PREFLIGHT|MODEL_AUTH|MODEL_QUOTA/.test(error.code || "") || consecutiveFailures >= 3) throw error;
         }
-        if (!retrying) run.cursor = batch.next_cursor;
       }
       if (run.completed && !run.synthesisDone) {
-        checkAbort(signal);
-        const prepared = await workerCall("prepare-synthesis", { max_chars: modelIsRemote() ? 16000 : 2000 }, { signal });
-        if (prepared.available && (modelIsRemote() || list(prepared.chat_messages).reduce((count, item) => count + String(item.content || "").length, 0) <= 2500)) {
-          progress("正在归纳双方画像", "仅使用已核验的线索归纳表达与行为倾向；缺少证据的结论会留空。");
+        for (const role of ["self", "partner"]) {
+          if (run.synthesisRoles?.[role]) continue;
+          checkAbort(signal);
+          const maximum = run.synthesisBudgets?.[role] || (modelIsRemote() ? 16000 : 2600);
+          const prepared = await workerCall("prepare-synthesis", { role, max_chars: maximum }, { signal });
+          if (!prepared.available) { run.synthesisRoles[role] = true; continue; }
+          progress(`正在归纳${ROLES[role]}的画像`, "优先使用不同日期的事件、原话和相反线索。双方分别归纳，证据不足的长期倾向留空。");
           try {
             let result;
-            if (modelIsRemote()) result = await api("/api/models/synthesize", { ...modelRequestFields(), profiles: prepared.profiles, chat_messages: prepared.chat_messages }, { signal });
-            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 900, task: 'synthesis' })); }
+            if (modelIsRemote()) result = await remoteModelRequest("/api/models/synthesize", { ...modelRequestFields(), profiles: prepared.profiles, chat_messages: prepared.chat_messages }, signal);
+            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 512, task: "synthesis", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); }
             checkAbort(signal);
-            report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal }); run.synthesisDone = true;
-          } catch (error) { if (error.name === "AbortError" || signal.aborted) throw abortError(); synthesisError = error; run.lastError = safeModelError(error); }
-        } else run.synthesisDone = true;
+            report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal }); run.synthesisRoles[role] = true;
+          } catch (error) {
+            if (error.name === "AbortError" || signal.aborted) throw abortError();
+            synthesisError = error; run.lastError = safeModelError(error);
+            if (error.retryable && !modelIsRemote()) { run.synthesisBudgets ||= {}; run.synthesisBudgets[role] = Math.max(1400, Math.floor(maximum * .7)); }
+          }
+        }
+        run.synthesisDone = ["self", "partner"].every(role => run.synthesisRoles?.[role]);
       }
-      run.finished = run.done && !run.failedCursors.length && run.synthesisDone;
+      if (!run.completed && run.done) run.synthesisDone = true;
+      run.finished = run.done && !run.failedCount && run.synthesisDone;
       if (run.finished) run.lastError = "";
     } catch (error) {
       interrupted = true;
@@ -875,14 +966,17 @@ async function analyze(mode = "model", resume = false) {
     }
     finally {
       if (generation === state.generation && run === state.modelRun) {
-        report = await workerCall("finalize-model", { model_name: run.model, provider: run.provider, interrupted: interrupted || Boolean(run.failedCursors.length) || Boolean(synthesisError), synthesis_failed: Boolean(synthesisError) });
+        report = await workerCall("finalize-model", { model_name: run.model, provider: run.provider, interrupted: interrupted || Boolean(run.failedCount) || Boolean(synthesisError), synthesis_failed: Boolean(synthesisError) });
         if (generation === state.generation && run === state.modelRun) {
+          run.completed = report.semantic?.successful_batches ?? run.completed;
+          run.failedCount = report.semantic?.failed_batches ?? run.failedCount;
+          run.totalBatches = report.semantic?.total_batches ?? run.totalBatches;
           acceptReport(report, fresh); refreshModelOptions();
           if (!signal.aborted) setStep(2);
         }
       }
     }
-    const missing = run.failedCursors.length;
+    const missing = run.failedCount;
     if (!run.completed && missing) notify(`模型未完成：${(run.lastError || "尚未取得有效的结构化结果").replace(/[。.!！]+$/u, "")}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`, true, () => analyze("model", true));
     else if (missing || synthesisError) notify(`报告已保留可核验的线索。${missing ? `${missing} 个模型片段未完成。` : ""}${synthesisError ? "画像归纳尚未完成。" : ""}${run.lastError ? ` 原因：${run.lastError}` : ""} 可继续重试。`);
     else notify(`双方画像已生成。模型精读了 ${run.completed} 段聊天；具体覆盖范围见报告。每条偏好都可以查看原话、修改或移除。`);
@@ -1055,6 +1149,7 @@ function bindEvents() {
   });
   $("#analyze-button").addEventListener("click", () => analyze(state.plan === "free" && (!freeAvailable() || state.freeModelIssue) ? "rules" : "model"));
   $("#rules-preview-button").addEventListener("click", () => analyze("rules"));
+  $("#analysis-scope").addEventListener("change", refreshModelOptions);
   $("#retry-free-model").addEventListener("click", () => analyze("model", true));
   $("#resume-model-button").addEventListener("click", () => analyze("model", true));
   $("#retry-from-report").addEventListener("click", () => analyze("model", true));

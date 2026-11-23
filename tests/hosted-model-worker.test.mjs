@@ -8,10 +8,16 @@ import {schemaForTask} from '../hosted/model-json-schemas.mjs';
 const source=readFileSync(new URL('../hosted/model-worker.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
 const model='Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
 const response=(content='{"observations":[]}',finish_reason='stop')=>({choices:[{message:{content},finish_reason}]});
+async function* streamResponse(value){
+  const choice=value?.choices?.[0],text=choice?.message?.content||'';
+  for(let i=0;i<text.length;i+=7)yield {choices:[{delta:{content:text.slice(i,i+7)},finish_reason:null}]};
+  yield {choices:[{delta:{},finish_reason:choice?.finish_reason}]};
+  yield {choices:[],usage:{completion_tokens:17,prompt_tokens:30,extra:{decode_tokens_per_s:12}}};
+}
 function setup({responses=[response()],tokenLength=20,reloadError}={}){
   const posted=[],calls=[],instances=[];let serial=0;
   class MLCEngine{
-    constructor(config){this.config=config;this.resets=0;this.interrupts=0;this.chat={completions:{create:async request=>{calls.push(request);const next=responses.shift();if(next instanceof Error)throw next;return typeof next==='function'?next():next;}}};instances.push(this);}
+    constructor(config){this.config=config;this.resets=0;this.interrupts=0;this.chat={completions:{create:async request=>{calls.push(request);const next=responses.shift();if(next instanceof Error)throw next;const value=typeof next==='function'?await next():next;return value?.[Symbol.asyncIterator]?value:streamResponse(value);}}};instances.push(this);}
     async reload(){if(reloadError)throw reloadError;}
     async tokenize(){return new Int32Array(tokenLength);}
     async resetChat(){this.resets++;}
@@ -20,7 +26,7 @@ function setup({responses=[response()],tokenLength=20,reloadError}={}){
   }
   const context=vm.createContext({MLCEngine,prebuiltAppConfig:{model_list:[{model_id:model},{model_id:'unapproved'}]},schemaForTask,self:{},postMessage:data=>posted.push(data),Int32Array});
   vm.runInContext(source,context);
-  const send=async(type,payload={})=>{const id=++serial;await context.self.onmessage({data:{id,type,payload}});return posted.find(item=>item.id===id);};
+  const send=async(type,payload={})=>{const id=++serial;await context.self.onmessage({data:{id,type,payload}});return posted.find(item=>item.id===id&&item.type!=='generation-progress');};
   return {calls,posted,instances,send,init:()=>send('init',{model}),complete:(task='extract')=>send('complete',{messages:[{role:'system',content:'Only JSON.'},{role:'user',content:'{"messages":[]}'}],max_tokens:900,task})};
 }
 
@@ -39,21 +45,52 @@ test('grammar initialization failure retries once without grammar and keeps the 
   assert.equal((await h.complete()).result,'{"observations":[]}');assert.equal(h.calls[2].response_format,undefined);
 });
 
-test('length-truncated JSON is retried compactly and never accepted as success',async()=>{
+test('length-truncated JSON is never accepted or regenerated at full size',async()=>{
   const h=setup({responses:[response('{"observations":[]}','length'),response('{"observations":[]}','length')]});await h.init();
-  const result=await h.complete();assert.equal(result.code,'MODEL_OUTPUT_TRUNCATED');assert.equal(result.result,undefined);assert.equal(h.calls.length,2);
-  assert.match(h.calls[1].messages[0].content,/最多3条/);
+  const result=await h.complete();assert.equal(result.code,'MODEL_OUTPUT_TRUNCATED');assert.equal(result.result,undefined);assert.equal(h.calls.length,1);assert.equal(result.retryable,true);
 });
 
-test('invalid model text can recover through one compact retry',async()=>{
+test('a valid JSON prefix without a normal stream finish is not marked successful',async()=>{
+  const h=setup({responses:[response('{"observations":[]}',null)]});await h.init();const result=await h.complete();
+  assert.equal(result.code,'MODEL_STREAM_INTERRUPTED');assert.equal(result.result,undefined);assert.equal(result.retryable,true);
+});
+
+test('invalid model text permits caller-managed smaller retry without hidden regeneration',async()=>{
   const h=setup({responses:[response('not JSON'),response('```json\n{"observations":[]}\n```')]});await h.init();
+  assert.equal((await h.complete()).code,'MODEL_OUTPUT_INVALID');assert.equal(h.calls.length,1);
   assert.equal((await h.complete()).result,'{"observations":[]}');assert.equal(h.calls.length,2);
 });
 
 test('synthesis requires profiles instead of accidentally accepting extraction JSON',async()=>{
   const h=setup({responses:[response(),response()]});await h.init();const result=await h.complete('synthesis');
-  assert.equal(result.code,'MODEL_OUTPUT_INVALID');assert.equal(h.calls.length,2);
+  assert.equal(result.code,'MODEL_OUTPUT_INVALID');assert.equal(h.calls.length,1);
   assert.deepEqual(Object.keys(JSON.parse(h.calls[0].response_format.schema).properties),['profiles']);
+});
+
+test('streaming publishes actual character counts and SDK tokens without disclosing partial text',async()=>{
+  const h=setup();await h.init();await h.complete();
+  assert.equal(h.calls[0].stream,true);assert.equal(h.calls[0].stream_options.include_usage,true);
+  const updates=h.posted.filter(p=>p.type==='generation-progress').map(p=>p.progress);
+  assert.ok(updates.some(p=>p.generated_chars===7));assert.ok(updates.some(p=>p.generated_chars==='{"observations":[]}'.length));
+  assert.ok(updates.some(p=>p.completion_tokens===17));
+  assert.ok(updates.every(p=>!Object.hasOwn(p,'content')&&!Object.hasOwn(p,'text')));
+});
+
+test('short preflight actually runs a synthetic Chinese wish extraction',async()=>{
+  const h=setup({responses:[response('{"kind":"want","label":"杯子"}')]});await h.init();const checked=await h.send('preflight');
+  assert.equal(h.calls.length,1);assert.equal(h.calls[0].max_tokens,48);assert.match(h.calls[0].messages[1].content,/虚构测试/);
+  assert.equal(checked.result.ok,true);assert.equal(checked.result.scope,'synthetic-wish-json');assert.equal(checked.result.completion_tokens,17);assert.equal(checked.result.decode_tokens_per_s,12);
+});
+
+test('preflight rejects a valid JSON object with an incorrect wish interpretation',async()=>{
+  const h=setup({responses:[response('{"kind":"owns","label":"杯子"}')]});await h.init();const checked=await h.send('preflight');
+  assert.equal(checked.code,'MODEL_PREFLIGHT_FAILED');assert.equal(checked.result,undefined);
+});
+
+test('event tasks use event evidence grammar and reject legacy extraction output',async()=>{
+  const h=setup({responses:[response('{"events":[]}'),response()]});await h.init();assert.equal((await h.complete('events')).result,'{"events":[]}');
+  const schema=JSON.parse(h.calls[0].response_format.schema);assert.ok(schema.properties.events.items.required.includes('counter_evidence'));
+  assert.equal((await h.complete('events')).code,'MODEL_OUTPUT_INVALID');
 });
 
 test('oversized tokenized input is rejected before generation without truncating messages',async()=>{

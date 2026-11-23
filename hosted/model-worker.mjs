@@ -1,95 +1,110 @@
 import {MLCEngine,prebuiltAppConfig} from '@mlc-ai/web-llm';
 import {schemaForTask} from './model-json-schemas.mjs';
-// Use only the two small, explicitly selected model records. No model-name injection.
+// Small, allowlisted records; never cache chat or trust a model name from chat text.
 const allowed=['Qwen2.5-0.5B-Instruct-q4f16_1-MLC','Qwen2.5-0.5B-Instruct-q4f32_1-MLC'];
-const CONTEXT_TOKENS=4096;
+const CONTEXT_TOKENS=4096,MAX_OUTPUT_CHARS=32_768;
 let engine=null,modelId=null,busy=false,grammarAvailable=true,operation=0;
-const fail=(message,code)=>Object.assign(new Error(message),{code});
+const fail=(message,code,phase='generating',retryable=true)=>Object.assign(new Error(message),{code,phase,retryable});
 const grammarFailure=error=>/(grammar\s*matcher|grammar\s*compiler|xgrammar|json\s*schema|std::string)/i.test(String(error?.message||error));
-const compactInstruction=(task,retry)=>task==='synthesis'
-  ? retry?'请精简输出：每人只保留一项证据最充分的结论，其余数组留空。文字各不超过15字。只输出完整JSON，不能补造证据。':'本轮每类最多1项，文字各不超过20字，引用只保留必要的真实消息编号。证据不足的数组留空；只输出完整JSON。'
-  : retry?'请精简输出：最多3条最清晰的线索，label不超过12字，quote只保留足以证明结论的连续原文短句。只输出完整JSON，不能补造证据。':'本轮最多6条最清晰的线索，label不超过16字，quote只保留足以证明结论的连续原文短句。只输出完整JSON。';
+const compactInstruction=task=>task==='preflight'?'只输出 {"kind":"want或like或avoid或owns","label":"物品名"}。':task==='events'
+  ?'最多4个核心事件，分别保留明确愿望、已有物品、禁忌和送礼方式，不用单个标签合并不同事实。只用真实原话；label≤20字，context和behavior≤25字，quote≤70字；未知字段填空字符串。不要重复证据或猜测原因。只输出完整JSON。'
+  :task==='synthesis'?'每类最多1项，文字各不超过25字，引用只保留必要的真实消息编号。证据不足的数组留空；只输出完整JSON。'
+  :'最多4条清晰线索，label不超过16字，quote只保留足以证明结论的连续原文短句。只输出完整JSON。';
 
-function messagesForAttempt(messages,task,retry){
-  if(!Array.isArray(messages)||!messages.length||messages.length>8||messages.some(m=>!m||!['system','user','assistant'].includes(m.role)||typeof m.content!=='string'))throw fail('模型输入格式无效，请重新开始分析。','MODEL_INPUT_INVALID');
-  if(messages.reduce((sum,m)=>sum+m.content.length,0)>12000)throw fail('此片段超出免费模型的容量，请使用较短的聊天片段或自定义模型。','MODEL_INPUT_TOO_LARGE');
-  const copy=messages.map(m=>({role:m.role,content:m.content})),extra=compactInstruction(task,retry);
+function messagesForTask(messages,task){
+  if(!Array.isArray(messages)||!messages.length||messages.length>8||messages.some(m=>!m||!['system','user','assistant'].includes(m.role)||typeof m.content!=='string'))throw fail('模型输入格式无效，请重新开始分析。','MODEL_INPUT_INVALID','preparing',false);
+  if(messages.reduce((sum,m)=>sum+m.content.length,0)>12000)throw fail('此片段超出免费模型的容量，可以拆成更短片段继续。','MODEL_INPUT_TOO_LARGE','tokenizing');
+  const copy=messages.map(m=>({role:m.role,content:m.content})),extra=compactInstruction(task);
   if(copy[0].role==='system')copy[0].content+='\n'+extra;
   else copy.unshift({role:'system',content:extra});
   return copy;
 }
 
-async function complete(payload,epoch){
-  const task=payload.task||'extract',schema=schemaForTask(task);
-  const maxTokens=payload.max_tokens??650;
-  if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>900)throw fail('模型输出长度参数无效。','MODEL_INPUT_INVALID');
-  let finalError;
+async function complete(payload,epoch,id){
+  const task=payload.task||'extract',schema=schemaForTask(task),maxTokens=payload.max_tokens??(task==='events'?512:320),started=Date.now();
+  if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>900)throw fail('模型输出长度参数无效。','MODEL_INPUT_INVALID','preparing',false);
+  const messages=messagesForTask(payload.messages,task);
+  let generatedChars=0,firstTokenMs=null,usage=null;
+  const progress=(phase,extra={})=>{if(epoch===operation)postMessage({id,type:'generation-progress',progress:{phase,elapsed_ms:Date.now()-started,generated_chars:generatedChars,...extra}});};
+  const checkCancelled=()=>{if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);};
+  checkCancelled();progress('tokenizing');
+  // Chinese characters are not tokens: measure with the actual model tokenizer,
+  // reserve template delimiters and output, and never silently drop message text.
+  let inputTokens=128+messages.length*16;
+  for(const message of messages){inputTokens+=(await engine.tokenize(message.content,modelId)).length;checkCancelled();}
+  if(inputTokens+maxTokens>CONTEXT_TOKENS)throw fail('此片段超出免费模型的上下文容量。已保留其他结果，可以拆成更短片段继续。','MODEL_INPUT_TOO_LARGE','tokenizing');
   for(let attempt=0;attempt<2;attempt++){
-    if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED');
-    const messages=messagesForAttempt(payload.messages,task,attempt>0);
-    // Tokenize with the loaded model rather than treating a Chinese character as a token.
-    // Reserve template/role delimiters as well as the complete output budget; never silently trim chat.
-    let inputTokens=128+messages.length*16;
-    for(const message of messages)inputTokens+=(await engine.tokenize(message.content,modelId)).length;
-    if(inputTokens+maxTokens>CONTEXT_TOKENS)throw fail('此片段超出免费模型的上下文容量。已保留其他结果；可以用较短片段或自定义模型重试。','MODEL_INPUT_TOO_LARGE');
-    if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED');
-    await engine.resetChat(false,modelId);
-    const base={model:modelId,messages,temperature:0.1,max_tokens:maxTokens,stream:false};
-    let response;
+    checkCancelled();await engine.resetChat(false,modelId);checkCancelled();progress(attempt?'retrying':'prefill',{input_tokens:inputTokens});
+    const base={model:modelId,messages,temperature:0,max_tokens:maxTokens,stream:true,stream_options:{include_usage:true}};
+    let content='',finishReason=null;
     try{
-      // WebLLM 0.2.89 sends schema directly to XGrammar; it must be a JSON string.
-      response=await engine.chat.completions.create(grammarAvailable?{...base,response_format:{type:'json_object',schema}}:base);
+      // WebLLM 0.2.89 XGrammar requires a serialized JSON Schema string.
+      const chunks=await engine.chat.completions.create(grammarAvailable?{...base,response_format:{type:'json_object',schema}}:base);
+      checkCancelled();
+      const consume=chunk=>{
+        checkCancelled();
+        const choice=chunk?.choices?.[0],delta=choice?.delta?.content??choice?.message?.content;
+        if(typeof delta==='string'&&delta.length){
+          if(firstTokenMs===null)firstTokenMs=Date.now()-started;
+          content+=delta;generatedChars=content.length;
+          if(generatedChars>MAX_OUTPUT_CHARS)throw fail('模型返回内容超出单段容量，请拆分当前片段继续。','MODEL_OUTPUT_TRUNCATED');
+          // Send counts, not model text or source chat. Partial JSON is never a report.
+          progress('generating',{first_token_ms:firstTokenMs});
+        }
+        if(choice?.finish_reason)finishReason=choice.finish_reason;
+        if(chunk?.usage){usage=chunk.usage;progress('generating',{...(Number.isFinite(usage.completion_tokens)?{completion_tokens:usage.completion_tokens}:{}),...(Number.isFinite(usage.prompt_tokens)?{input_tokens:usage.prompt_tokens}:{}),first_token_ms:firstTokenMs});}
+      };
+      if(chunks?.[Symbol.asyncIterator])for await(const chunk of chunks)consume(chunk);
+      else consume(chunks); // Defensive compatibility with SDKs returning a complete response.
     }catch(error){
-      if(attempt===0&&grammarAvailable&&grammarFailure(error)){grammarAvailable=false;continue;}
+      checkCancelled();
+      // Retry only an unavailable grammar, once. Repeating a long bad generation
+      // hides the failure for minutes; the caller can instead split this segment.
+      if(attempt===0&&grammarAvailable&&!content&&grammarFailure(error)){grammarAvailable=false;progress('retrying',{reason:'grammar_unavailable'});continue;}
       throw error;
     }
-    if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED');
-    const choice=response?.choices?.[0],content=choice?.message?.content;
-    if(choice?.finish_reason==='length')finalError=fail('模型输出达到长度上限，未生成完整报告。已保留其他结果，可以重试该片段。','MODEL_OUTPUT_TRUNCATED');
-    else if(choice?.finish_reason==='abort')throw fail('分析已取消。','MODEL_CANCELLED');
-    else if(choice?.finish_reason==='content_filter')throw fail('模型未完成此片段。已保留其他结果，可以移除无关内容后重试。','MODEL_OUTPUT_INVALID');
-    else if(typeof content!=='string'||!content.trim())finalError=fail('模型返回了空结果，可以重试该片段。','MODEL_OUTPUT_INVALID');
-    else{
-      const text=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
-      try{
-        const result=JSON.parse(text);
-        if(!result||typeof result!=='object'||Array.isArray(result)||(task==='extract'?!Array.isArray(result.observations):!result.profiles||typeof result.profiles!=='object'||Array.isArray(result.profiles)))throw new Error('shape');
-        return text;
-      }catch{finalError=fail('模型未返回完整的结构化结果。已保留其他结果，可以重试该片段。','MODEL_OUTPUT_INVALID');}
-    }
-    // One compact retry at most, then surface an honest, resumable failure.
+    checkCancelled();progress('validating');
+    if(finishReason==='length')throw fail('本段输出未完整生成。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_TRUNCATED');
+    if(finishReason==='abort')throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);
+    if(finishReason==='content_filter')throw fail('模型未完成此片段。已保留其他结果，可以移除无关内容后重试。','MODEL_OUTPUT_INVALID','validating');
+    if(finishReason!=='stop')throw fail('本段模型输出连接未正常结束。已保留其他结果，可以重试或拆分本段。','MODEL_STREAM_INTERRUPTED','generating');
+    if(!content.trim())throw fail('本段返回空结果。已保留之前的结果，可以重试或拆分本段。','MODEL_OUTPUT_INVALID','validating');
+    const text=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
+    let result;
+    try{result=JSON.parse(text);}catch{throw fail('本段未返回完整的结构化结果。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_INVALID','validating');}
+    const shape=result&&typeof result==='object'&&!Array.isArray(result)&&(task==='preflight'?result.kind==='want'&&result.label==='杯子':task==='events'?Array.isArray(result.events):task==='extract'?Array.isArray(result.observations):result.profiles&&typeof result.profiles==='object'&&!Array.isArray(result.profiles));
+    if(!shape)throw fail(task==='preflight'?'免费模型没有通过短任务预检，聊天尚未交给模型。':'模型结果格式不符合此阶段要求，可以拆分本段继续。',task==='preflight'?'MODEL_PREFLIGHT_FAILED':'MODEL_OUTPUT_INVALID','validating');
+    if(task==='preflight')return {ok:true,scope:'synthetic-wish-json',elapsed_ms:Date.now()-started,first_token_ms:firstTokenMs,completion_tokens:Number.isFinite(usage?.completion_tokens)?usage.completion_tokens:null,decode_tokens_per_s:Number.isFinite(usage?.extra?.decode_tokens_per_s)?usage.extra.decode_tokens_per_s:null};
+    return text;
   }
-  throw finalError||fail('模型未完成此片段，请重试。','MODEL_OUTPUT_INVALID');
+  throw fail('模型未完成此片段，可以重试或拆分本段继续。','MODEL_OUTPUT_INVALID');
 }
 
 self.onmessage=async({data})=>{
   const {id,type,payload={}}=data||{};
-  if(type==='interrupt'){
-    operation++;
-    try{await engine?.interruptGenerate();}catch{}
-    return;
-  }
-  if(busy){postMessage({id,error:'模型正在处理上一段聊天，请稍后重试。',code:'MODEL_BUSY'});return;}
+  if(type==='interrupt'){operation++;try{await engine?.interruptGenerate();}catch{}return;}
+  if(busy){postMessage({id,error:'模型正在处理上一段聊天，请稍后重试。',code:'MODEL_BUSY',phase:'queued',retryable:true});return;}
   busy=true;const epoch=++operation;
   try{
     if(type==='init'){
-      if(!allowed.includes(payload.model))throw fail('不支持此默认模型。','MODEL_INPUT_INVALID');
+      if(!allowed.includes(payload.model))throw fail('不支持此默认模型。','MODEL_INPUT_INVALID','initializing',false);
       if(engine)await engine.unload();
       modelId=payload.model;grammarAvailable=true;
       engine=new MLCEngine({appConfig:{...prebuiltAppConfig,model_list:prebuiltAppConfig.model_list.filter(m=>allowed.includes(m.model_id))},initProgressCallback:progress=>postMessage({type:'progress',progress}),logLevel:'ERROR'});
       await engine.reload(modelId,{context_window_size:CONTEXT_TOKENS});
-      if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED');
+      if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);
       postMessage({id,result:{model:modelId}});return;
     }
-    if(type==='complete'){
-      if(!engine)throw fail('模型尚未初始化，请重试。','MODEL_UNAVAILABLE');
-      postMessage({id,result:await complete(payload,epoch)});return;
+    if(type==='complete'||type==='preflight'){
+      if(!engine)throw fail('模型尚未初始化，请重试。','MODEL_UNAVAILABLE','initializing');
+      const request=type==='preflight'?{task:'preflight',max_tokens:48,messages:[{role:'system',content:'提取聊天里明确的物品偏好：想买=want，喜欢=like，不喜欢=avoid，已经有=owns。仅返回kind与不带修饰的物品名称label。'},{role:'user',content:'虚构测试聊天：我想买杯子。'}]}:payload;
+      postMessage({id,result:await complete(request,epoch,id)});return;
     }
-    throw fail('未知模型操作。','MODEL_INPUT_INVALID');
+    throw fail('未知模型操作。','MODEL_INPUT_INVALID','preparing',false);
   }catch(error){
     const detail=String(error?.message||error),deviceFailure=/(device.*lost|out of memory|gpu.*memory|failed to request.*device|WebGPU.*not|memory allocation)/i.test(detail);
     const code=error?.code||(type==='init'||deviceFailure?'MODEL_UNAVAILABLE':'MODEL_FAILED');
-    const message=type==='init'&&code==='MODEL_UNAVAILABLE'?'免费模型下载或初始化失败。请检查网络后重试，或先使用免费基础分析。':deviceFailure?'设备暂时无法继续运行免费模型。可以重试，或先使用免费基础分析。':detail;
-    postMessage({id,error:message.slice(0,800),code});
+    const message=error?.code?detail:type==='init'?'免费模型下载或初始化失败。请检查网络后重试，或先使用免费基础分析。':deviceFailure?'设备暂时无法继续运行免费模型。已完成片段会保留，可以重新启动模型继续。':'免费模型没有完成此片段。已保留其他结果，可以拆分当前片段或重试。';
+    postMessage({id,error:message.slice(0,800),code,phase:error?.phase||(type==='init'?'initializing':type==='preflight'?'preflight':'generating'),retryable:error?.retryable!==false});
   }finally{busy=false;}
 };

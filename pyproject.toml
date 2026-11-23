@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wechat-gift-insights"
-version = "0.4.0"
+version = "0.5.0"
 description = "WeChat conversation structure, evidence-linked profiles and gift matching"
 requires-python = ">=3.10"
 readme = "README.md"

@@ -2944,3 +2944,15 @@ h1>span {
 .import-diagnostics{margin:18px 0 12px;padding:16px 18px;border:1px solid var(--line);border-radius:12px;background:#f3f8f7;font-size:14px;line-height:1.7;overflow-wrap:anywhere}.import-diagnostics strong{font-size:15px;color:var(--teal)}.import-diagnostics p{margin:7px 0;color:var(--muted)}.import-diagnostics details{margin-top:8px}.import-diagnostics summary{cursor:pointer;color:var(--teal)}.sender-choice-buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.sender-choice{max-width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 11px;font-size:14px;background:white;color:var(--teal);cursor:pointer;overflow-wrap:anywhere;text-align:left}.sender-choice.selected{border-color:var(--teal);background:#e9f4f1;box-shadow:inset 0 0 0 1px var(--teal)}.sender-choice:focus-visible{outline:2px solid var(--teal);outline-offset:3px}.release-version{display:inline-block;font-size:13px;margin-left:12px;color:var(--muted)}
 
 :root{--muted:#61736b}.tag.neutral{color:#5d6c58}.hero-copy>p{font-size:18px}.section-heading>div>p:last-child,.consent-card>p,.identity-panel>p,.gift-empty p,.observation p,.gift-card-reason,.preference-title{font-size:16px}.analysis-choice .tag{max-width:100%;white-space:normal;overflow-wrap:anywhere}.preview-message{min-width:0}.profile-body{min-width:0}.message-text:disabled{background:#f4f5ef;color:#68766b;cursor:default}
+/* Evidence-first event report and real inference feedback. */
+.scope-label { display:block; font-size:1rem; font-weight:650; margin-bottom:.45rem; }
+#analysis-scope { width:100%; min-height:2.8rem; }
+.analysis-actions #analysis-scope-note { max-width:31rem; margin:.6rem 0 1rem; }
+.event-card { border:1px solid var(--line, #dbe5e7); border-radius:12px; padding:1rem; background:var(--surface, #fff); margin:.75rem 0; }
+.event-card h5 { font-size:1rem; margin:0; }
+.event-facts { display:grid; grid-template-columns:6rem minmax(0,1fr); gap:.5rem .65rem; margin:.8rem 0; font-size:.95rem; }
+.event-facts dt { color:#52616a; }
+.event-facts dd { margin:0; overflow-wrap:anywhere; }
+.model-live-status { min-height:1.6rem; color:#164d51; font-size:1rem; font-variant-numeric:tabular-nums; }
+.coverage-warning { padding:.8rem 1rem; background:#fff6dc; border-radius:10px; color:#64470b; }
+@media (max-width:540px) { .event-facts { grid-template-columns:1fr; gap:.2rem; } .event-facts dd { margin-bottom:.55rem; } }

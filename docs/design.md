@@ -1,4 +1,6 @@
-# 设计与 API
+# Python 本机版设计与 API
+
+此文记录保留的 Python CLI / 本机网页流程。0.5.0 公开网站的新会话事件引擎、分角色归纳与浏览器任务恢复，见 [semantic-pipeline.md](semantic-pipeline.md)。
 
 ## 目标
 
