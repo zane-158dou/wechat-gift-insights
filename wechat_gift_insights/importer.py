@@ -1,8 +1,9 @@
 """Normalize one exported conversation without accessing the WeChat client."""
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from io import StringIO
 import json
 from pathlib import Path
@@ -29,6 +30,35 @@ CITIZEN_ID = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 EMAIL = re.compile(r"[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
 URL = re.compile(r"(?i)(?<![a-z0-9_])(?:https?://|www\.)[^\s<>\u3000，。！？；、）】]+")
 WECHAT_ID = re.compile(r"(?i)(?<![a-z0-9_])wxid_[a-z0-9_]+")
+
+SENDER_KEYS = ("senderName", "sender", "sender_name", "发送者", "发言人", "昵称", "name", "senderWxid", "senderUsername")
+CONTENT_KEYS = ("content", "text", "message", "内容", "正文", "消息内容")
+TIME_KEYS = ("createTime", "timestamp", "time", "formattedTime", "datetime", "时间（北京时间）", "时间", "日期时间")
+DIRECTION_KEYS = ("isSelf", "isSend", "is_self", "is_send", "是否本人")
+SESSION_KEYS = ("talker", "session", "会话")
+
+
+def _first(row: dict, keys: tuple[str, ...], default=None):
+    """Recognize documented field aliases without interpreting message contents."""
+    lookup = {str(key).strip().casefold(): value for key, value in row.items()}
+    for key in keys:
+        value = lookup.get(key.casefold())
+        if value is not None and value != "":
+            return value
+    return default
+
+
+def _direction(row: dict) -> bool | None:
+    lookup = {str(key).strip().casefold(): value for key, value in row.items()}
+    values = [lookup[key.casefold()] for key in DIRECTION_KEYS if key.casefold() in lookup]
+    if "role" in lookup and lookup["role"] in ROLES:
+        values.append(lookup["role"] == "self")
+    if not values:
+        return None
+    flags = [_flag(value) for value in values]
+    if any(value is None for value in flags) or len(set(flags)) != 1:
+        raise ValueError("聊天包含无法识别或互相矛盾的发送方向。")
+    return flags[0]
 
 
 @dataclass(frozen=True)
@@ -166,11 +196,18 @@ def _text_records(text: str):
 
 
 def _csv_records(text: str) -> list[Record]:
-    reader = csv.reader(StringIO(text, newline=""), strict=True)
-    columns = next(reader, [])
-    headers = set(columns)
-    if not {"发送者", "内容"} <= headers:
-        raise ValueError("CSV 需要 WeTrace 导出的发送者与内容列。")
+    try:
+        dialect = csv.Sniffer().sniff(text[:8192], delimiters=",\t;")
+    except csv.Error:
+        dialect = csv.excel
+    reader = csv.reader(StringIO(text, newline=""), dialect=dialect, strict=True)
+    columns = [column.strip().lstrip("\ufeff") for column in next(reader, [])]
+    headers = {column.casefold() for column in columns}
+    if len(headers) != len(columns):
+        raise ValueError("CSV 表头有重复列，请先整理表头。")
+    if not (headers & {key.casefold() for key in SENDER_KEYS}
+            and headers & {key.casefold() for key in CONTENT_KEYS}):
+        raise ValueError("CSV 需要发送者（sender / 发送者）与正文（text / content / 内容）列。")
     records = []
     sessions = set()
     while True:
@@ -183,18 +220,21 @@ def _csv_records(text: str) -> list[Record]:
         if len(cells) != len(columns):
             raise ValueError("CSV 有一行的列数与表头不符。")
         row = dict(zip(columns, cells))
-        sessions.add(_string(row.get("会话")))
-        if row.get("类型") in ("群聊", "group"):
+        sessions.add(_string(_first(row, SESSION_KEYS)))
+        if _group(row) or _first(row, ("类型",)) in ("群聊", "group"):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
-        kind = row.get("消息类型") if "消息类型" in headers else row.get("类型")
-        own = _flag(row.get("是否本人"))
-        if "是否本人" in headers and own is None:
-            raise ValueError("CSV 包含无法识别的是否本人标记。")
+        kind = _first(row, ("消息类型", "typeName", "type", "类型"))
+        # Some WeTrace exports have a conversation-type column but no message type.
+        if kind in ("私聊", "private"):
+            kind = None
+        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES else ""
+        own = _direction(row) if body else None
         records.append(Record(
-            start, _string(row.get("发送者")),
-            _body(row.get("内容")) if kind in TEXT_TYPES else "",
-            row.get("时间（北京时间）") or row.get("时间"), own,
+            start, _string(_first(row, SENDER_KEYS)), body,
+            _first(row, TIME_KEYS), own,
         ))
+        if len(records) > MAX_MESSAGES:
+            raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
     _one_session(sessions)
     return records
 
@@ -205,6 +245,8 @@ def _json_records(document: object) -> tuple[list[Record], set[str]]:
     if _group(meta) or (isinstance(session, dict) and _group(session)):
         raise ValueError("只支持双人私聊，请按会话重新导出。")
     rows = document if isinstance(document, list) else meta.get("messages", meta.get("data"))
+    if isinstance(rows, dict):
+        rows = rows.get("messages")
     if not isinstance(rows, list) or len(rows) > MAX_MESSAGES:
         raise ValueError("请选择单个 WeTrace / WeFlow 会话 JSON，或缩短导出日期。")
     records = []
@@ -217,20 +259,174 @@ def _json_records(document: object) -> tuple[list[Record], set[str]]:
             raise ValueError("聊天 JSON 中有无效消息。")
         if _group(row):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
-        sessions.add(_string(row.get("talker")) or _string(row.get("session")))
-        body = _body(row.get("content")) if row.get("type", row.get("typeName")) in TEXT_TYPES else ""
-        own = _flag(row.get("isSelf", row.get("isSend")))
-        if body and ("isSelf" in row or "isSend" in row) and own is None:
-            raise ValueError("聊天 JSON 中有无法识别的发送方向。")
+        sessions.add(_string(_first(row, SESSION_KEYS)))
+        if _first(row, ("类型",)) in ("群聊", "group"):
+            raise ValueError("只支持双人私聊，请按会话重新导出。")
+        kind = _first(row, ("type", "typeName", "消息类型"))
+        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES else ""
+        own = _direction(row) if body else None
         names = tuple(filter(None, (_string(row.get(key)) for key in
-                                    ("senderName", "sender", "senderWxid", "senderUsername"))))
+                                    SENDER_KEYS)))
         identities.update(names)
-        sender = names[0] if names else ""
-        stamp = next((parsed for key in ("createTime", "time", "formattedTime", "datetime")
-                      if (parsed := parse_timestamp(row.get(key))) is not None), None)
+        sender = _string(_first(row, SENDER_KEYS))
+        stamp = next((parsed for key in TIME_KEYS
+                      if (parsed := parse_timestamp(_first(row, (key,)))) is not None), None)
         records.append(Record(number, sender, body, stamp, own))
     _one_session(sessions)
     return records, identities | sessions
+
+
+_HTML_IGNORED = {"script", "style", "head", "noscript", "template", "iframe", "object", "svg"}
+_HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+_HTML_MESSAGES = {"message", "msg", "chat-message", "chat-item", "message-item", "chatmsg"}
+_HTML_SENDERS = {"sender", "sender-name", "sendername", "nickname", "username", "author", "name"}
+_HTML_CONTENTS = {"content", "text", "message-content", "message-text", "msg-content", "msg-text", "bubble"}
+_HTML_TIMES = {"time", "timestamp", "datetime", "message-time", "msg-time"}
+
+
+@dataclass
+class _HTMLNode:
+    tag: str
+    attrs: dict = field(default_factory=dict)
+    children: list = field(default_factory=list)
+
+
+class _ChatHTMLParser(HTMLParser):
+    """Parse only markup into text nodes; never execute scripts or fetch any URL."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = _HTMLNode("root")
+        self.stack = [self.root]
+        self.node_count = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.node_count += 1
+        if self.node_count > 250_000 or len(self.stack) > 160:
+            raise ValueError("HTML 结构过大或嵌套过深，请分段导出。")
+        node = _HTMLNode(tag, dict(attrs))
+        self.stack[-1].children.append(node)
+        if tag not in _HTML_VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _HTML_VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        # Ignored elements are excluded at traversal, including nested descendants.
+        self.stack[-1].children.append(data)
+
+
+def _classes(node: _HTMLNode) -> set[str]:
+    return set((node.attrs.get("class") or "").casefold().split())
+
+
+def _node_text(node: _HTMLNode, omit: set[str] | None = None) -> str:
+    if node.tag in _HTML_IGNORED or (omit and _classes(node) & omit):
+        return ""
+    if node.tag == "br":
+        return "\n"
+    return "".join(child if isinstance(child, str) else _node_text(child, omit)
+                   for child in node.children)
+
+
+def _nodes(node: _HTMLNode):
+    for child in node.children:
+        if isinstance(child, _HTMLNode) and child.tag not in _HTML_IGNORED:
+            yield child
+            yield from _nodes(child)
+
+
+def _html_field(node: _HTMLNode, classes: set[str]) -> str | None:
+    for child in _nodes(node):
+        if _classes(child) & classes or (classes == _HTML_TIMES and child.tag == "time"):
+            return (child.attrs.get("datetime") if child.tag == "time" else None) or _node_text(child).strip()
+    return None
+
+
+def _html_table(node: _HTMLNode) -> list[dict]:
+    rows = [child for child in _nodes(node) if child.tag == "tr"]
+    headers = None
+    result = []
+    for row in rows:
+        cells = [child for child in row.children if isinstance(child, _HTMLNode) and child.tag in {"td", "th"}]
+        values = [_node_text(cell).strip() for cell in cells]
+        if not values:
+            continue
+        if headers is None:
+            normalized = {value.casefold() for value in values}
+            if not (normalized & {key.casefold() for key in SENDER_KEYS}
+                    and normalized & {key.casefold() for key in CONTENT_KEYS}):
+                continue
+            if len(normalized) != len(values):
+                raise ValueError("HTML 聊天表格有重复表头。")
+            headers = values
+            continue
+        if len(values) != len(headers):
+            raise ValueError("HTML 聊天表格中有一行的列数与表头不符。")
+        result.append(dict(zip(headers, values)))
+    return result
+
+
+def _html_records(text: str) -> list[Record]:
+    """Read a documented HTML subset, not arbitrary WeChat export scripts.
+
+    Supported: elements with data-sender (+ data-timestamp/data-content),
+    message/msg/chat-message/message-item/chat-item wrappers containing sender,
+    content and optional time classes, and tables with sender/content headers.
+    HTML ``source_row`` is the 1-based message-element ordinal, so minified HTML
+    keeps unique references. It is not a physical source line number.
+    """
+    parser = _ChatHTMLParser()
+    try:
+        parser.feed(text)
+        parser.close()
+    except (RecursionError, AssertionError) as exc:
+        raise ValueError("HTML 结构无效，请使用聊天文本或结构化 HTML。") from exc
+    rows = []
+
+    def collect(node):
+        if node.tag in _HTML_IGNORED:
+            return
+        if node.tag == "table":
+            table = _html_table(node)
+            if table:
+                rows.extend(table)
+                return
+        attrs = node.attrs
+        if "data-sender" in attrs or _classes(node) & _HTML_MESSAGES:
+            sender = attrs.get("data-sender") or _html_field(node, _HTML_SENDERS)
+            body = attrs.get("data-content")
+            if body is None:
+                body = _html_field(node, _HTML_CONTENTS)
+            if body is None and "data-sender" in attrs:
+                body = _node_text(node, _HTML_SENDERS | _HTML_TIMES).strip()
+            if body is not None:
+                row = {"sender": sender, "content": body,
+                       "timestamp": attrs.get("data-timestamp") or attrs.get("data-time") or _html_field(node, _HTML_TIMES)}
+                for attr, key in (("data-is-self", "isSelf"), ("data-is-send", "isSend"),
+                                  ("data-session", "session"), ("data-type", "type")):
+                    if attr in attrs:
+                        row[key] = attrs[attr]
+                rows.append(row)
+                return
+        for child in node.children:
+            if isinstance(child, _HTMLNode):
+                collect(child)
+
+    collect(parser.root)
+    if not rows:
+        raise ValueError("未识别到 HTML 聊天消息。请使用含 data-sender 的消息元素、sender/content 类消息块，或含发送者与内容表头的表格；脚本内聊天数据请另导出为 JSON。")
+    records, _ = _json_records(rows)
+    return records
 
 
 def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
@@ -252,38 +448,115 @@ def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
     raw_count = document.get("ignored_records")
     count = raw_count if type(raw_count) is int and 0 <= raw_count <= MAX_MESSAGES else 0
     origin = document.get("source_format")
-    return Conversation(tuple(messages.values()), origin if origin in ("txt", "csv", "json") else "json", count)
+    return Conversation(tuple(messages.values()), origin if origin in ("txt", "csv", "json", "html") else "json", count)
 
 
-def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=None) -> Conversation:
-    """Convert a plain transcript, exported file, or prior normalized JSON to messages."""
-    if not isinstance(text, str) or len(text) > MAX_INPUT_BYTES:
-        raise ValueError("聊天内容过大，请按日期拆分。")
-    text = text.lstrip("\ufeff")
-    self_name, partner_name = _string(self_name), _string(partner_name)
-    aliases = set()
+def _input(text: str, input_format: str) -> tuple[str, str]:
+    if not isinstance(text, str) or len(text) > MAX_INPUT_BYTES or len(text.encode("utf-8", errors="replace")) > MAX_INPUT_BYTES:
+        raise ValueError("聊天内容超过 24 MiB，请按日期拆分。")
+    if not isinstance(input_format, str):
+        raise ValueError("请选择 TXT、CSV、JSON 或 HTML。")
+    input_format = input_format.lower().lstrip(".")
+    if input_format == "htm":
+        input_format = "html"
+    if input_format not in {"txt", "csv", "json", "html"}:
+        raise ValueError("请选择 TXT、CSV、JSON 或 HTML。")
+    return text.lstrip("\ufeff"), input_format
+
+
+def _read_records(text: str, input_format: str) -> tuple[list[Record], set[str], dict | None]:
     if input_format == "json":
         try:
             document = json.loads(text)
         except (ValueError, RecursionError) as exc:
             raise ValueError("聊天 JSON 格式无效。") from exc
         if isinstance(document, dict) and document.get("format") == FORMAT:
-            return _structured(document, (self_name, partner_name))
+            return [], set(), document
         records, aliases = _json_records(document)
-    elif input_format == "csv":
+        return records, aliases, None
+    if input_format == "csv":
         try:
-            records = _csv_records(text)
+            return _csv_records(text), set(), None
         except csv.Error as exc:
             raise ValueError("聊天 CSV 格式无效。") from exc
-    elif input_format == "txt":
-        records = list(_text_records(text))
-    else:
-        raise ValueError("请选择 TXT、CSV 或 JSON。")
+    if input_format == "html":
+        return _html_records(text), set(), None
+    return list(_text_records(text)), set(), None
+
+
+def _record_metadata(records: list[Record]) -> tuple[list[Record], list[str], dict[str, bool]]:
     if len(records) > MAX_MESSAGES:
         raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
     candidates = [record for record in records if record.text]
-    names = {record.sender for record in candidates if record.sender}
-    unmapped = {record.sender for record in candidates if record.own is None}
+    names = list(dict.fromkeys(record.sender for record in candidates if record.sender))
+    if len(names) > 2:
+        raise ValueError("请确认是双人会话；检测到超过两位发送者。")
+    directions = {}
+    for record in candidates:
+        if record.sender and record.own is not None:
+            if record.sender in directions and directions[record.sender] != record.own:
+                raise ValueError("同一发送者的发送方向互相矛盾，请检查导出文件。")
+            directions[record.sender] = record.own
+    # Two distinct names claiming the same direction is often a mixed export.
+    if len(directions) == 2 and len(set(directions.values())) != 2:
+        raise ValueError("两个发送者被标为同一方，请确认聊天身份或重新导出。")
+    if not candidates:
+        raise ValueError("没有可分析的聊天文本。请检查文件格式和发送者标记。")
+    if any(not record.sender and record.own is None for record in candidates):
+        raise ValueError("存在缺少发送者和发送方向的消息，无法确定消息归属。")
+    return candidates, names, directions
+
+
+def inspect_chat(text: str, input_format="txt") -> dict:
+    """List possible speakers before the user confirms their identity.
+
+    A first-listed nickname is never asserted to be the user. Suggestions are
+    returned only for an explicit export direction or the literal self labels
+    我 / 本人 / self. No original message body is included in this metadata.
+    """
+    text, input_format = _input(text, input_format)
+    records, _, structured = _read_records(text, input_format)
+    if structured is not None:
+        chat = _structured(structured, ())
+        speakers = ["我" if role == "self" else "对方" for role in ROLES
+                    if any(message.role == role for message in chat.messages)]
+        return {"speakers": speakers, "has_direction": True,
+                "suggested_self_name": "我", "suggested_partner_name": "对方",
+                "message_count": len(chat.messages),
+                "warnings": ["这是已脱敏的结构化聊天，仍请核对双方角色。"]}
+    candidates, speakers, directions = _record_metadata(records)
+    suggested_self = next((name for name in speakers if directions.get(name) is True), None)
+    if suggested_self is None:
+        suggested_self = next((name for name in speakers if name in {"我", "本人", "self"}), None)
+    suggested_partner = next((name for name in speakers if directions.get(name) is False), None)
+    if suggested_partner is None and suggested_self is not None:
+        suggested_partner = next((name for name in speakers if name != suggested_self), None)
+    has_direction = all(record.own is not None or record.sender in directions for record in candidates)
+    warnings = []
+    if not has_direction:
+        warnings.append("请确认哪位是你；昵称排列顺序不代表本人或对方。")
+    if not all(parse_timestamp(record.stamp) for record in candidates):
+        warnings.append("部分消息没有可识别的时间，将保留输入顺序，不推断时间先后。")
+    if input_format == "html":
+        warnings.append("HTML 的来源位置为消息元素序号，不是文件行号；脚本和外部资源不会加载。")
+    ignored = len(records) - len(candidates)
+    if ignored:
+        warnings.append(f"将跳过 {ignored} 条非文本或空消息。")
+    return {"speakers": speakers, "has_direction": has_direction,
+            "suggested_self_name": suggested_self, "suggested_partner_name": suggested_partner,
+            "message_count": len(candidates), "warnings": warnings}
+
+
+def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=None) -> Conversation:
+    """Convert a plain transcript, exported file, or prior normalized JSON to messages."""
+    text, input_format = _input(text, input_format)
+    self_name, partner_name = _string(self_name), _string(partner_name)
+    records, aliases, structured = _read_records(text, input_format)
+    if structured is not None:
+        return _structured(structured, (self_name, partner_name))
+    candidates, sender_names, directions = _record_metadata(records)
+    names = set(sender_names)
+    unmapped = {record.sender for record in candidates if record.own is None and record.sender not in directions}
     if not self_name or self_name == partner_name or len(names) > 2:
         raise ValueError("请确认是双人会话，并指定两位不同的发送者。")
     if not partner_name and "" not in unmapped and self_name in names:
@@ -295,7 +568,7 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
     for record in candidates:
         clean = anonymize(record.text, hidden_names)
         if clean:
-            own = record.own if record.own is not None else record.sender == self_name
+            own = record.own if record.own is not None else directions.get(record.sender, record.sender == self_name)
             messages.append(Message(
                 f"m{record.row:06d}", "self" if own else "partner",
                 clean, parse_timestamp(record.stamp), record.row,
@@ -313,8 +586,24 @@ def load_chat(path: str | Path, **names) -> Conversation:
         content = stream.read(MAX_INPUT_BYTES + 1)
     if len(content) > MAX_INPUT_BYTES:
         raise ValueError("聊天文件超过 24 MiB，请按日期拆分。")
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeError as exc:
-        raise ValueError("请将聊天文件另存为 UTF-8 后重试。") from exc
+    text = decode_chat_bytes(content)
     return parse_chat(text, file.suffix.lower().removeprefix("."), **names)
+
+
+def decode_chat_bytes(content: bytes) -> str:
+    """Decode UTF-8/BOM, or common GB18030/GBK Chinese exports, strictly.
+
+    No replacement characters are inserted. UTF-16 and binary archives must be
+    converted by the user, to avoid silently producing a corrupted transcript.
+    """
+    if not isinstance(content, bytes) or len(content) > MAX_INPUT_BYTES:
+        raise ValueError("聊天文件超过 24 MiB，请按日期拆分。")
+    if b"\x00" in content:
+        raise ValueError("文件含二进制内容或使用 UTF-16；请另存为 UTF-8 或 GB18030。")
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            return content.decode(encoding)
+        except UnicodeError:
+            continue
+    raise ValueError("无法识别文件编码，请将聊天文件另存为 UTF-8 或 GB18030 后重试。")
+

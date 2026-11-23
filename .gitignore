@@ -3,9 +3,11 @@ __pycache__/
 .venv/
 .env
 .env.*
+!.env.example
 /build/
 /dist/
 *.egg-info/
 /data/
 /reports/
 /private/
+

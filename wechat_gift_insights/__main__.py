@@ -14,12 +14,17 @@ from .report import to_markdown
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="本地微信聊天画像与送礼推荐")
     commands = parser.add_subparsers(dest="command", required=True)
+    web = commands.add_parser("serve", help="启动三步浏览器界面：聊天导入、画像确认、选礼")
+    web.add_argument("--host", choices=("127.0.0.1", "localhost"), default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8765)
+    web.add_argument("--open", action="store_true", help="启动后打开浏览器")
+    web.add_argument("--env-file", type=Path, default=Path(".env"), help="可选的本地模型配置文件")
     for command, help_text in (
         ("structure", "生成脱敏的结构化聊天 JSON"),
         ("analyze", "生成双方画像、互动观察和可选的送礼建议"),
     ):
         sub = commands.add_parser(command, help=help_text)
-        sub.add_argument("chat", help="UTF-8 TXT / CSV / JSON 文件。用 - 从标准输入读取文本。")
+        sub.add_argument("chat", help="TXT / CSV / JSON / HTML 文件（UTF-8 或 GB18030）。用 - 读取文本。")
         sub.add_argument("--self-name", default="我", help="本人在导出文本中的昵称")
         sub.add_argument("--partner-name", help="对方在导出文本中的昵称")
         sub.add_argument("--output", type=Path, help="保存到新文件，默认输出到终端")
@@ -85,6 +90,15 @@ def _model(args) -> ChatModel | None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "serve":
+            from .service import load_environment
+            from .web import serve
+
+            if not 0 <= args.port <= 65535:
+                raise ValueError("端口须为 0 至 65535。")
+            load_environment(args.env_file)
+            serve(host=args.host, port=args.port, open_browser=args.open)
+            return 0
         chat = _read_chat(args)
         if args.command == "structure":
             document = chat.to_dict()
@@ -118,3 +132,4 @@ def console() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(console())
+

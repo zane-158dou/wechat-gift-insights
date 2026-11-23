@@ -181,7 +181,7 @@ def _evidence(matches: list[dict]) -> list[dict]:
 
 
 def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Product, ...],
-              latest: datetime | None) -> dict:
+              latest: datetime | None, *, allow_unknown_delivery: bool = False) -> dict:
     direct = [p for p in preferences if p["level"] != "inferred" and p["status"] != "historical"]
     blocked = request.exclude + tuple(p["label"] for p in direct
                                       if p["kind"] in {"avoid", "owns"} or p["status"] == "conflicted")
@@ -194,8 +194,11 @@ def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Pro
     for product in products:
         if not product.available or product.price_cny > request.budget:
             continue
-        if request.deliver_by and (not product.estimated_delivery or product.estimated_delivery > request.deliver_by):
-            continue
+        if request.deliver_by:
+            if product.estimated_delivery and product.estimated_delivery > request.deliver_by:
+                continue
+            if not product.estimated_delivery and not allow_unknown_delivery:
+                continue
         if product.occasions and keyword(request.occasion) not in tuple(map(keyword, product.occasions)):
             continue
         fields = tuple(map(keyword, (product.name, *product.tags)))
@@ -213,6 +216,10 @@ def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Pro
             "matches_style": style_match,
             "matches_intent": intent_match,
             "evidence": _evidence(matches),
+            "delivery_status": "catalog_estimate" if product.estimated_delivery else "unverified",
+            "warnings": (["到货日期未核验，请先在商品页确认能否按时送达。"]
+                         if not product.estimated_delivery else ["到货日期来自商品目录，请向商家再次确认。"])
+                         + ([] if product.verified_on else ["商品目录未记录核验日期，请确认价格和库存。"]),
         })
         ranked.append((score, product.price_cny, product.id, card))
     ranked.sort(key=lambda item: (-item[0], item[1], item[2]))
@@ -229,3 +236,4 @@ def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Pro
             "请确认收礼人最近想要什么、是否已有同款。"
         ),
     }
+

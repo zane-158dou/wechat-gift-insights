@@ -1,0 +1,4 @@
+{
+  "products": [],
+  "_instructions": "只填团队核验的真实商品。字段说明见 docs/catalog.md；空目录仍可生成选品方向，不能生成虚构商品卡。"
+}

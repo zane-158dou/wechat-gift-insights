@@ -1,4 +1,8 @@
-"""Evidence-linked profiles and descriptive interaction statistics."""
+"""Evidence-linked profiles and descriptive interaction statistics.
+
+Independent design inspired by Chat2Profile, Chat Dynamics Analyzer and
+Person Behavior Analysis; see docs/reference-projects.md for the source review.
+"""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -210,7 +214,9 @@ def _review(preferences: list[dict], edits: list[dict], role: str) -> None:
         matches = [p for p in preferences if keyword(p["label"]) == target and p["kind"] == change["kind"]]
         preferences[:] = [p for p in preferences if p not in matches]
         if change["action"] == "add":
-            previous = next((p for p in matches if p["status"] == "active"), {})
+            # Confirming the same label must retain dated changes and their
+            # counter-evidence, not erase the review trail.
+            previous = next((p for p in matches if p["status"] == "active"), matches[0] if matches else {})
             preferences.append({
                 "label": change["label"], "kind": change["kind"], "level": "user_confirmed", "status": "active",
                 "evidence": previous.get("evidence", []), "counter_evidence": previous.get("counter_evidence", []),
@@ -281,17 +287,30 @@ def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, cata
     corrections = _edits(edits)
     messages = conversation.messages
     records = [item for message in messages for item in _extract(message)]
-    semantic = {"mode": "local-rules"}
+    semantic = {"mode": "local-rules", "rule_messages_processed": len(messages),
+                "synthesis": {"status": "not_configured"}}
     if model:
         inferred, semantic = model.observe(messages)
+        semantic["rule_messages_processed"] = len(messages)
         records.extend(inferred)
     profiles = {role: _profile([message for message in messages if message.role == role],
                                [item for item in records if item.source.role == role], corrections, role)
                 for role in ROLES}
+    if model and callable(getattr(model, "summarize_profiles", None)):
+        synthesis, synthesis_stats = model.summarize_profiles(profiles)
+        semantic["synthesis"] = synthesis_stats
+        for role in ROLES:
+            profiles[role].update(synthesis.get(role, {}))
+    elif model:
+        semantic["synthesis"] = {"status": "not_supported"}
+    dates = [message.timestamp for message in messages if message.timestamp]
     report = {
         "version": 1,
         "conversation": {"source_format": conversation.source_format, "message_count": len(messages),
-                         "ignored_records": conversation.ignored_records},
+                         "ignored_records": conversation.ignored_records,
+                         "date_start": min(dates).isoformat() if dates else None,
+                         "date_end": max(dates).isoformat() if dates else None,
+                         "missing_timestamps": len(messages) - len(dates)},
         "profiles": profiles, "interaction": _interaction(messages), "semantic": semantic,
     }
     if gift:
@@ -300,4 +319,7 @@ def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, cata
         boundaries = profiles["partner"]["expressions"]["style"].get("表达具体边界")
         result["delivery_style_evidence"] = boundaries["evidence"] if boundaries and boundaries["level"] == "observed" else []
         report["gifts"] = result
-    return report
+    from .persona import enrich_report
+
+    return enrich_report(report)
+
