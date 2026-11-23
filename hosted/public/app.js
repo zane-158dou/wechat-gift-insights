@@ -27,7 +27,8 @@ function savePreference() {
 }
 
 function preferenceCard(role, preference) {
-  const tags = node("span", {}, node("span", { class: `tag ${levelClass(preference.level)}`, text: LEVEL_NAMES[preference.level] || "待确认" }));
+  const sourceLabel = preference.source === "rules" || preference.source === "unverified-rule" ? "规则候选 · 待确认" : LEVEL_NAMES[preference.level] || "待确认";
+  const tags = node("span", {}, node("span", { class: `tag ${levelClass(preference.level)}`, text: sourceLabel }));
   if (STATUS_NAMES[preference.status]) tags.append(node("span", { class: `tag ${preference.status === "conflicted" ? "danger" : "neutral"}`, text: STATUS_NAMES[preference.status] }));
   const actions = node("div", { class: "preference-actions" });
   if (preference.level !== "user_confirmed" || preference.status === "conflicted") actions.append(node("button", { type: "button", text: "确认这条", onclick: () => {
@@ -42,7 +43,7 @@ function preferenceCard(role, preference) {
   return node("article", { class: `preference ${preference.level}` },
     node("div", { class: "preference-top" }, node("span", { class: "preference-title", text: preference.label }), tags),
     evidence(preference.evidence), evidence(preference.counter_evidence, true),
-    preference.source === "model-event" ? node("p", { class: "field-hint", text: "模型依据原话识别；引用来源已核对，语义解释仍请你确认。" }) : null,
+    preference.source === "model-event" ? node("p", { class: "field-hint", text: "模型依据上下文识别；引用来源已核对，语义解释仍请你确认。" }) : preference.source === "rules" || preference.source === "unverified-rule" ? node("p", { class: "field-hint", text: "仅由词句规则初筛，尚未理解对话含义。必须确认后才作为选礼依据。" }) : null,
     preference.level === "user_confirmed" && !list(preference.evidence).length ? node("p", { class: "field-hint", text: "由用户补充，不冒充聊天中出现过的原话。" }) : null, actions);
 }
 
@@ -125,7 +126,7 @@ function renderProfiles() {
     if (list(profile.unknowns).length) body.append(category("还需要了解", 8, [node("ul", { class: "unknown-list" }, ...profile.unknowns.map(item => node("li", { text: labelOf(item) })))]));
     return node("article", { class: `panel profile-card ${role}` },
       node("div", { class: "profile-header" }, node("div", { class: "profile-avatar", "aria-hidden": "true", text: role === "self" ? "我" : "你" }),
-        node("div", {}, node("h3", { text: role === "self" ? "我的画像" : "对方的画像" }), node("p", { text: `${profile.message_count || 0} 条发言 · 独立整理偏好` })),
+        node("div", {}, node("h3", { text: role === "self" ? "我的画像" : "对方的画像" }), node("p", { text: `${profile.message_count || 0} 条发言 · 已验证事实与待确认候选分开显示` })),
         node("button", { class: "text-button", type: "button", text: "+ 补充偏好", onclick: () => openPreferenceEditor(role) })), body);
   });
   replace("#profiles", ...profiles);
@@ -275,7 +276,7 @@ function download(content, filename, mime) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ROLES = { self: "我", partner: "对方", both: "双方" };
-const KIND_NAMES = { want: "明确愿望", like: "兴趣偏好", owns: "已经拥有", avoid: "不喜欢与忌讳" };
+const KIND_NAMES = { want: "愿望线索", like: "兴趣线索", owns: "可能已有的物品", avoid: "可能的忌讳" };
 const LEVEL_NAMES = { direct: "本人表达", observed: "对话观察", inferred: "推测 · 待确认", user_confirmed: "用户已确认" };
 const STATUS_NAMES = { conflicted: "存在冲突", historical: "过往偏好", changed: "偏好有变化", needs_review: "购买前核对" };
 const PAGE_SIZE = 30;

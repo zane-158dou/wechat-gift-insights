@@ -5,7 +5,7 @@ import {performance} from 'node:perf_hooks';
 import {
   AnalysisSession, LIMITS, parseRecords, normalizeRecords, inspectRecords,
   analyzeConversation, publicReport, recommendForReport, reviewReport,
-  validateObservations, validateSynthesis, parseCatalog, timestamp, decodeInput, tick,
+  validateObservations, validateSynthesis, parseCatalog, timestamp, decodeInput, tick, extractObservations,
 } from '../hosted/core.mjs';
 
 async function conversation(text,format='txt',options={}) {
@@ -92,7 +92,16 @@ test('dated reversals keep both evidence directions; missing dates remain confli
 });
 
 test('recipient, budget, duplicate ownership, deadlines and real-product URLs control recommendation',async()=>{
-  const report=await analyzeConversation(await conversation(sample,'json'));
+  const raw=await analyzeConversation(await conversation(sample,'json'));
+  // Explicit manual confirmation enables recommendations; unreviewed
+  // regex candidates remain in the report but cannot independently drive gifts.
+  const report=reviewReport(raw,[
+    {role:'partner',action:'add',kind:'like',label:'手冲咖啡'},
+    {role:'partner',action:'add',kind:'want',label:'便携磨豆机'},
+    {role:'partner',action:'add',kind:'owns',label:'手冲壶'},
+    {role:'partner',action:'add',kind:'avoid',label:'浓香香薰'},
+    {role:'self',action:'add',kind:'like',label:'亲手写卡片'}
+  ]);
   const high=recommendForReport(report,gift).gifts,low=recommendForReport(report,{...gift,budget:150}).gifts;
   assert.equal(high.ideas[0].title,'便携手动磨豆机');assert.notEqual(low.ideas[0].title,high.ideas[0].title);assert.equal(high.products.length,0);assert.ok(high.excluded_terms.includes('手冲壶'));assert.ok(high.delivery_advice.some(s=>s.includes('私下')));
   assert.equal(recommendForReport(report,{...gift,recipient:'self'}).gifts.ideas.some(i=>i.title.includes('咖啡')),false);
@@ -187,4 +196,36 @@ test('50,000-row JSON completes with all-record local coverage and bounded model
   const s=await sessionWith(JSON.stringify(rows),'json'),report=await s.dispatch('analyze');assert.equal(report.conversation.message_count,50000);assert.equal(report.semantic.rule_coverage_complete,true);assert.equal(report.profiles.partner.message_count,25000);assert.ok(report.profiles.partner.preferences.some(p=>p.kind==='owns'));
   const recommended=await s.dispatch('recommend',{gift});assert.equal(recommended.gifts.ideas.some(c=>c.title.includes('磨豆机')),false);const batch=await s.dispatch('next-model-batch',{max_batches:12,max_chars:1800,max_messages:20});assert.ok(batch.total_batches<=12);assert.ok(batch.selected_messages<=240);assert.equal(batch.total_messages,50000);assert.ok(JSON.stringify(report).length<45000);
   t.diagnostic(JSON.stringify({records:50000,format:'json',import_analysis_recommend_model_plan_ms:Math.round(performance.now()-start),report_chars:JSON.stringify(report).length,heap_mib:Math.round(process.memoryUsage().heapUsed/1048576)}));
+});
+
+test('rule-only extraction abstains on grammatical questions, abstract arrangements and aspirations',async()=>{
+  const cases=[
+    ['喜欢的电影',false],['喜欢看哪种漫画',false],
+    ['我想学编程以后打算找在线课程',false],
+    ['我已经有计划了',false],
+    ['但喜欢不就是一种态度么',false],
+    ['我喜欢你',false],
+    ['我喜欢我的姑姑',false],
+    ['不过我喜欢喝绿茶',true],
+    ['我想买便携磨豆机',true],
+    ['我已经有手冲壶',true],
+    ['我不喜欢浓香香薰',true],
+  ];
+  for(const [sentence,expected] of cases){
+    const results=[...extractObservations({id:'test',role:'partner',text:sentence})].filter(item=>['want','like','owns','avoid'].includes(item.kind));
+    assert.equal(results.length>0,expected,sentence);
+    assert.ok(results.every(item=>item.level==='inferred'&&item.source==='rules'),sentence);
+  }
+});
+test('rule-only candidates cannot become recommendations until confirmed by user',async()=>{
+  const conv=await conversation('我: 你好\n对方: 我想买便携磨豆机\n对方: 我已经有手冲壶\n我: 好');
+  const report=await analyzeConversation(conv);
+  assert.ok(report.profiles.partner.preferences.some(p=>p.label==='便携磨豆机'&&p.level==='inferred'));
+  assert.ok(report.profiles.partner.unresolved_constraints.some(p=>p.label==='手冲壶'));
+  const initial=recommendForReport(report,{occasion:'生日',recipient:'partner',budget:300}).gifts;
+  assert.equal(initial.ideas.length,0);
+  assert.ok(initial.excluded_terms.includes('手冲壶'));
+  const verified=reviewReport(report,[{role:'partner',action:'add',kind:'want',label:'便携磨豆机'}]);
+  const final=recommendForReport(verified,{occasion:'生日',recipient:'partner',budget:300}).gifts;
+  assert.ok(final.ideas.some(i=>i.title.includes('磨豆机')));
 });

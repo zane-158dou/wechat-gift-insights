@@ -481,7 +481,7 @@ const INTENSITY='(?:真的|真|特别|有点|很|挺|超|蛮|非常|更|最)?';
 const SIGNALS=[
   ['avoid',INTENSITY+'(?:不太喜欢|不怎么喜欢|不想买|不想要|不喜欢|不太爱|讨厌|别送我|不要送我|不爱)'],
   ['owns','(?:(?:我?家里\\s*)?(?:已经有了?|早就有了?|已有|已经买了?|买过|早就买了|有了)|家里\\s*有)'],
-  ['want',INTENSITY+'(?:想买|想要|想换|想试试|想试用|想尝试|想体验|想学|希望收到)'],
+  ['want',INTENSITY+'(?:想买|想要|想换|想试试|想试用|想尝试|想体验|希望收到)'],
   ['like',INTENSITY+'(?:喜欢|偏爱)'],
 ].map(([kind,pattern])=>[kind,new RegExp(START+pattern+'\\s*(.+)$','u')]);
 const NON_ASSERTION=/[\x00\[\]「」『』“”"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)/u;
@@ -493,6 +493,26 @@ const CUES={
 };
 const QUOTES={'“':'”','「':'」','『':'』','‘':'’','"':'"'};
 function maskQuotes(text){if(!/[“「『‘"]/u.test(text))return text;const close=[],out=[];let part='';for(const char of text){if(close.length&&char===close.at(-1)){close.pop();part+='\0';}else if(QUOTES[char]){if(close.length<128)close.push(QUOTES[char]);part+='\0';}else part+=close.length?'\0':char;if(part.length>=4096){out.push(part);part='';}}out.push(part);return out.join('');}
+
+/** Rules are candidate retrieval, not proof of meaning. Never interpret a bare
+ * "喜欢/已经有" as a personal gift preference without a clear self-statement.
+ * Even accepted matches remain unverified until user confirmation or LLM
+ * semantic analysis. A false negative is safer than a confident false claim. */
+const RULE_FIRST_PERSON=/^(?:(?:但是|不过|但|另外|而且|其实|以前|之前|原来|从前)\s*)*我(?!朋友|爸爸|妈妈|爸|妈|姑|姨|哥|姐|弟|妹|同学|同事|家人)(?:自己)?\s*(?:(?:现在|最近|以前|之前|一向|一直|原来|从前)\s*)?/u;
+const RULE_HOME=/^(?:(?:但是|不过|但)\s*)?(?:我?家里)\s*/u;
+const RULE_NON_FACT=/(?:什么|谁|哪个|哪本|哪种|怎么|为什么|是不是|不就是|难道|假如|如果|只是说|比如|举个例子|开玩笑|逗你|反话|并不代表|不是不|没有说|未必|不一定)/u;
+const RULE_NON_OBJECT=/^(?:安排|计划|办法|方法|想法|打算|时间|机会|选择|方案|进度|结果|答案|理由|准备|日程|空闲|问题|任务|经验|资格|名额|消息|心情|把握|生活|关系|好感|学法|法学)/u;
+const RULE_NON_SELF_LABEL=/^(?:的|你|他|她|别人|人家|朋友|妈妈|爸爸|我爸|我妈|我的?(?:姑|姨|叔|姐|哥|妹|弟))/u;
+function ruleFactCandidate(kind,clause,label){
+  if(!RULE_FIRST_PERSON.test(clause)&&!(kind==='owns'&&RULE_HOME.test(clause)))return false;
+  if(!label||label.length>24||RULE_NON_SELF_LABEL.test(label)||RULE_NON_FACT.test(clause)||RULE_NON_FACT.test(label))return false;
+  if((kind==='owns'||kind==='want')&&RULE_NON_OBJECT.test(label))return false;
+  if(/[？?]/u.test(clause)||/(?:吗|么|呢|吗呀|对吧)$/u.test(clause))return false;
+  if(/(?:送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友))/u.test(label))return false;
+  if(kind==='like'&&/^(?:的|就是|不就是|等于|是因为|源于)/u.test(label))return false;
+  return true;
+}
+
 function term(raw){return raw.split(/不过|但是|因为|只是/u,1)[0].trim().replace(/(?:就好了?|来着|而已|了|呢|啊|呀|哦|吧|嘛)+$/u,'').replace(/^(?:一[个台套本把条只双副张块盒件杯支款对袋瓶份]|个)(?=[\p{L}\p{N}])/u,'').trim();}
 export function* extractObservations(message){
   const text=maskQuotes(message.text),clauses=/([^，,。.!！?？；;\n]+)([？?]?)/gu;let match;
@@ -501,8 +521,8 @@ export function* extractObservations(message){
     for(const [kind,pattern] of SIGNALS){const signal=pattern.exec(clause);if(!signal)continue;
       const split=kind==='avoid'?signal[1].split(/、|以及|(?<=.)[和与]/u).map(term):[];
       const labels=split.length&&split.every(label=>keyword(label).length>=2)?split:[term(signal[1])];
-      for(const label of labels)if(keyword(label).length>=2&&keyword(label).length<=34&&!NON_ASSERTION.test(label)&&!(kind==='want'&&/送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友)/u.test(label)))
-        yield {kind,label,message_id:message.id,quote:clause.slice(0,160),level:'direct',historical:HISTORY.test(clause)};
+      for(const label of labels)if(keyword(label).length>=2&&keyword(label).length<=24&&!NON_ASSERTION.test(label)&&ruleFactCandidate(kind,clause,label))
+        yield {kind,label,message_id:message.id,quote:clause.slice(0,160),level:'inferred',source:'rules',historical:HISTORY.test(clause)};
       break;
     }
   }
@@ -566,7 +586,15 @@ export async function analyzeConversation(conversation,{onProgress=()=>{},cancel
     if(i%250===0){if(cancelled())throw new Error('已取消分析，聊天仍保留在本次页面会话中。');onProgress({stage:'analyze',done:i,total:conversation.messages.length});await tick();}
     const message=conversation.messages[i];state[message.role].count++;
     for(const observation of extractObservations(message)){
-      if(!semanticReadIds.has(message.id)){add(observation,message);continue;}
+      if(!semanticReadIds.has(message.id)){
+        add(observation,message);
+        if(['owns','avoid'].includes(observation.kind)){
+          const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);
+          if(!map.has(k)){if(map.size>=20000){hardOmitted=true;omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unverified-rule',reason:'本地规则只发现可能的限制，未确认真实含义；请核对后再选礼。',evidence:[]});}
+          const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
+        }
+        continue;
+      }
       if(!observation.historical&&['owns','avoid'].includes(observation.kind)&&!modelFactKeys.has(message.id+':'+observation.kind+':'+keyword(observation.label))){
         const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);if(!map.has(k)){if(map.size>=20000){hardOmitted=true;omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unreconciled-rule',reason:'基础扫描发现约束，模型本轮未确认；核对前暂缓相关候选。',evidence:[]});}
         const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
@@ -585,7 +613,7 @@ export async function analyzeConversation(conversation,{onProgress=()=>{},cancel
   const eventByLabel=new Map();for(const e of modelEvents){const k=e.role+':'+keyword(e.label);if(!eventByLabel.has(k))eventByLabel.set(k,[]);eventByLabel.get(k).push(e);}
   for(const role of ROLES)for(const p of profiles[role].preferences){const relevant=eventByLabel.get(role+':'+keyword(p.label))||[],counter=distinctEvidence([...relevant.flatMap(e=>e.counter_evidence||[]),...relevant.filter(e=>p.kind==='avoid'?['want','like'].includes(e.kind):['want','like'].includes(p.kind)?e.kind==='avoid':false).flatMap(e=>e.evidence)]).filter(e=>!p.evidence.some(q=>q.message_id===e.message_id&&q.quote===e.quote));if(counter.length){p.counter_evidence=distinctEvidence([...p.counter_evidence,...counter]);p.status=p.evidence.every(e=>e.timestamp)&&counter.every(e=>e.timestamp)&&p.last_seen>counter.map(e=>e.timestamp).sort().at(-1)?'changed':'conflicted';}}
   const report={version:1,conversation:{...summary,missing_timestamps:summary.message_count-stats.timed_messages},profiles,interaction:stats,
-    semantic:{mode:'local-rules',session_count:segmentation.sessions.length,semantic_replaced_rule_messages:semanticReadIds.size,rule_messages_processed:conversation.messages.length,rule_coverage_complete:true,synthesis:{status:'not_configured'},...(semantic||{})},
+    semantic:{mode:'local-rules',session_count:segmentation.sessions.length,semantic_replaced_rule_messages:semanticReadIds.size,rule_messages_processed:conversation.messages.length,rule_coverage_complete:true,synthesis:{status:'not_configured'},interpretation_note:'词句规则只能提出待核实的候选，不具备语义理解能力。未经过模型核验或用户确认的偏好不会直接用于礼物推荐。',...(semantic||{})},
     privacy:{raw_chat:'worker_memory_only',retention:'清除会话或关闭页面后移除；导出报告仅由你主动下载。',network:'规则分析不上传聊天；仅在选择模型分析后发送界面列明的分段。',automatic_redaction:'已替换常见手机号、邮箱、证件号、网址及双方昵称；仍需手动检查其他敏感信息。'}};
   if(cancelled())throw new Error('已取消分析。');onProgress({stage:'analyze',done:conversation.messages.length,total:conversation.messages.length});if(semantic?.pipeline==='events-v2')attachEventProfiles(report,modelEvents,segmentation);return enrichReport(report);
 }
@@ -601,31 +629,31 @@ export function enrichReport(report){
     for(const field of ['behavior_patterns','personality_hypotheses','gifting_style'])profile[field]=(profile[field]||[]).filter(item=>['model','model-event'].includes(item.source)&&item.evidence?.length&&[...item.evidence,...(item.counter_evidence||[])].every(e=>e.role===role&&ledger.has(e.message_id)));
     for(const constraint of profile.unresolved_constraints||[]){if(questions.length>=8)break;questions.push({id:'resolve_'+role+'_'+constraint.kind+'_'+hash(constraint.label),question:constraint.kind==='owns'?'请核对：现在已经有「'+constraint.label+'」了吗？':'请核对：是否仍需要避开「'+constraint.label+'」？',role,label:constraint.label,preference_kind:constraint.kind,reason:constraint.reason,evidence:constraint.evidence,options:constraint.kind==='owns'?['已经有了','还没有','不确定']:['仍需避开','可以考虑','不确定']});}
     const prefs=profile.preferences,unknowns=[];
-    for(const p of prefs)if(['want','like'].includes(p.kind)&&['active','changed'].includes(p.status)&&/礼物|卡片|惊喜|庆祝|仪式|实用|纪念|一起/u.test(p.label))profile.gifting_style.push({label:p.label,level:p.level,evidence:p.evidence,source:'rules'});
-    if(!prefs.some(p=>['want','like'].includes(p.kind)&&['active','changed'].includes(p.status)))unknowns.push('尚未找到当前明确的兴趣或愿望。');
-    if(!prefs.some(p=>p.kind==='owns'&&p.status!=='historical'))unknowns.push('已有物品未确认；没有提到不等于没有拥有。');
+    for(const p of prefs)if(active(p)&&['want','like'].includes(p.kind)&&/礼物|卡片|惊喜|庆祝|仪式|实用|纪念|一起/u.test(p.label))profile.gifting_style.push({label:p.label,level:p.level,evidence:p.evidence,source:p.source||'rules'});
+    if(!prefs.some(p=>active(p)&&['want','like'].includes(p.kind)))unknowns.push('尚未确认当前的兴趣或愿望；规则候选不能直接当作事实。');
+    if(!prefs.some(p=>active(p)&&p.kind==='owns'))unknowns.push('已有物品尚未核实；没有提到不等于没有拥有。');
     if(!profile.personality_hypotheses.length)unknowns.push('不足以形成有重复证据的人格倾向；不生成类型或分数。');
     for(const p of prefs){if(questions.length>=12)break;if(['changed','conflicted'].includes(p.status))questions.push({id:'conflict_'+role+'_'+hash(p.label),question:'关于“'+p.label+'”的偏好现在是什么？',role,label:p.label,preference_kind:p.kind,reason:'出现相反线索，需要确认目前的偏好。',evidence:distinctEvidence([...p.evidence,...p.counter_evidence]),options:['现在喜欢','现在不喜欢','还不确定']});
-      else if(p.level==='inferred'&&role===recipient)questions.push({id:'confirm_'+role+'_'+hash(p.label),question:'“'+p.label+'”是否确实符合收礼人目前的喜好？',role,label:p.label,preference_kind:p.kind,reason:'这项是模型推测，购买前需要确认。',evidence:p.evidence,options:['符合','不符合','不确定']});}
+      else if(p.level==='inferred'&&role===recipient&&['want','like'].includes(p.kind))questions.push({id:'confirm_'+role+'_'+hash(p.label),question:'原话中「'+p.label+'」确实是收礼人目前'+(p.kind==='want'?'想要的东西':'喜欢的东西')+'吗？',role,label:p.label,preference_kind:p.kind,reason:p.source==='rules'?'本地规则只找到了相关措辞，未理解完整上下文；确认后才用于推荐。':'模型从上下文推测出这项偏好；购买前需要你确认。',evidence:p.evidence,options:['符合','不符合','不确定']});}
     profile.unknowns=unknowns;
   }
-  const positive=Object.fromEntries(ROLES.map(role=>[role,new Map(report.profiles[role].preferences.filter(p=>['want','like'].includes(p.kind)&&['active','changed'].includes(p.status)).map(p=>[keyword(p.label),p]))])),shared=[],celebration=[];
+  const positive=Object.fromEntries(ROLES.map(role=>[role,new Map(report.profiles[role].preferences.filter(p=>active(p)&&['want','like'].includes(p.kind)).map(p=>[keyword(p.label),p]))])),shared=[],celebration=[];
   for(const [key,a] of positive.self){const b=positive.partner.get(key);if(b&&shared.length<30)shared.push({label:b.label,level:[a.level,b.level].includes('inferred')?'inferred':'observed',evidence:distinctEvidence([...a.evidence,...b.evidence])});}
-  for(const role of ROLES){const profile=report.profiles[role],candidates=[];for(const group of Object.values(profile.expressions))for(const item of Object.values(group))if(item.level==='observed')candidates.push(...item.evidence);for(const p of profile.preferences)if(['active','changed'].includes(p.status))candidates.push(...p.evidence);
+  for(const role of ROLES){const profile=report.profiles[role],candidates=[];for(const group of Object.values(profile.expressions))for(const item of Object.values(group))if(item.level==='observed')candidates.push(...item.evidence);for(const p of profile.preferences)if(active(p))candidates.push(...p.evidence);
     for(const e of distinctEvidence(candidates))if(/生日|纪念日|庆祝|公开|私下|惊喜|安静过|仪式/u.test(e.quote)&&celebration.length<20)celebration.push({role,label:'关于庆祝方式的表达',level:'observed',evidence:[e]});}
   const relationUnknowns=[];if(!celebration.some(p=>p.role===recipient)){relationUnknowns.push('收礼人喜欢怎样庆祝尚不明确。');questions.push({id:'celebration_'+recipient,question:'收礼人更喜欢怎样收到礼物？',role:recipient,reason:'庆祝方式会影响如何送礼。',evidence:[],options:['私下送','一起体验','公开庆祝','不确定']});}
   if(!shared.length)relationUnknowns.push('未找到双方共同明确表达的相同兴趣；这不代表没有共同兴趣。');
   report.relationship_context={shared_interests:shared,celebration_style:celebration,unknowns:relationUnknowns};
-  const prefs=report.profiles[recipient].preferences,wish=prefs.find(p=>p.kind==='want'&&['active','changed'].includes(p.status));
+  const prefs=report.profiles[recipient].preferences,wish=prefs.find(p=>p.kind==='want'&&active(p)&&['active','changed'].includes(p.status));
   if(wish){if(!prefs.some(p=>p.kind==='owns'&&p.status!=='historical'&&keyword(p.label)===keyword(wish.label)))questions.push({...ownershipQuestion(wish.label,recipient),evidence:wish.evidence});}
-  else questions.push({id:'wish_'+recipient,question:'收礼人最近明确想要的物品或体验是什么？',role:recipient,reason:'请填写具体名称；不确定可以留空，一条明确愿望可以缩小选礼范围。',evidence:[],answer_kind:'want'});
+  else questions.push({id:'wish_'+recipient,question:'收礼人最近明确想要的物品或体验是什么？',role:recipient,reason:'规则提取的候选尚未确认；请填写你能核实的具体愿望。不确定可以留空。',evidence:[],answer_kind:'want'});
   if(!report.gifts)questions.push({id:'occasion_self',question:'这次为什么想送礼？',role:'self',reason:'先确定场合，再结合对方喜好选礼。',evidence:[],options:['生日','纪念日','节日']});
   if(!report.gift_request?.intent)questions.push({id:'intent_self',question:'你最想通过这份礼物表达什么？',role:'self',reason:'你的送礼动机与对方偏好分开记录。',evidence:[],options:['被记得','日常关心','庆祝共同经历','支持兴趣']});
   report.questions=questions.slice(0,12);report.template={version:'2.0',sections:SECTIONS.map(([id,title])=>({id,title}))};
   const used=report.semantic.mode==='model-assisted',partial=Boolean(report.semantic.omitted_chars||report.semantic.failed_batches||report.semantic.model_coverage_complete===false);
   report.stages=[{id:'normalize',title:'识别发言人与整理记录',status:'complete',detail:'保留消息编号与原话来源。'},
     {id:'segment',title:'按会话分段',status:'complete',detail:'按时间间隔与无日期窗口整理 '+(report.semantic.session_count||0)+' 个会话；窗口不等于独立人格证据。'},
-    {id:'extract',title:report.semantic.pipeline==='events-v2'?'提取事件与情境':'提取基础事实与线索',status:used&&partial?'partial':'complete',detail:used?'全部记录完成本地规则核对，模型覆盖范围单独列明。':'全部记录完成本地规则核对，尚未运行语言模型。'},
+    {id:'extract',title:report.semantic.pipeline==='events-v2'?'提取事件与情境':'提取基础事实与线索',status:used&&partial?'partial':'complete',detail:used?'全部记录完成本地候选扫描，模型覆盖范围单独列明。':'全部记录完成词句候选扫描，尚未运行语言模型；候选不是已经确认的人物偏好。'},
     {id:'verify',title:'核对原话、反证与情境',status:'complete',detail:'逐字核验引文、消息编号和发言人；来源真实不等于模型解释一定正确。'},
     {id:'profile',title:'跨会话归纳双方画像',status:report.semantic.synthesis?.status||'not_configured',detail:'缺少证据的维度留空，不以回复速度或次数判断关系质量。'},
     {id:'review',title:'确认画像与补充送礼动机',status:'needs_review',detail:'确认或修正画像，预算与动机单独记录。'}];return report;

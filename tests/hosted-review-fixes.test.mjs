@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseRecords, normalizeRecords, inspectRecords, analyzeConversation, recommendForReport, timestamp} from '../hosted/core.mjs';
+import {parseRecords, normalizeRecords, inspectRecords, analyzeConversation, recommendForReport, reviewReport, timestamp} from '../hosted/core.mjs';
 
 async function conversation(text,options={self_name:'我',partner_name:'小满'}){
   const parsed=parseRecords(text,'txt');return normalizeRecords(parsed.records,parsed.format,options);
 }
 async function ideas(text){
   const report=await analyzeConversation(await conversation(text));
-  return recommendForReport(report,{occasion:'生日',budget:300}).gifts.ideas.map(idea=>idea.title);
+  // The user explicitly verifies the gift-relevant candidates in this
+  // recommendation test; rule-only candidates must not automatically drive it.
+  const confirmed=reviewReport(report,report.profiles.partner.preferences.filter(p=>['like','want'].includes(p.kind)).map(p=>({role:'partner',action:'add',kind:p.kind,label:p.label})));
+  return recommendForReport(confirmed,{occasion:'生日',budget:300}).gifts.ideas.map(idea=>idea.title);
 }
 
 test('unpadded dates and hours keep their time',()=>{
