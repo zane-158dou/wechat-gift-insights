@@ -455,7 +455,12 @@ function applyInspection(data, announce) {
   if (!data.has_direction && speakers.length === 2 && !speakers.includes($("#self-name").value.trim())) {
     $("#self-name").value = ""; $("#partner-name").value = ""; $("#self-name").placeholder = `请选择：${speakers.join(" / ")}`;
   }
-  const hint = data.has_direction ? "文件含发送方向标记，请在预览中核对归属。" : speakers.length ? `识别到：${speakers.join("、")}。请选择你在原文中的昵称。` : "未识别到明确昵称，请检查字段与格式。";
+  const missing = Number(data.unattributed_count || 0);
+  const hint = missing
+    ? `识别到 ${Number(data.message_count || 0)} 条候选消息，但 ${missing} 条缺少发言人/发送方向。仅填写昵称不能解决；请导出含 sender、isSend 字段的 CSV/JSON，或含发送方向标记的 HTML。`
+    : data.has_direction ? "检测到发送方向标记。请在预览中确认左右归属。"
+    : speakers.length ? `识别到：${speakers.join("、")}。请选择你在原文中的昵称。`
+    : "未识别到发言人字段，请使用包含发送者信息的聊天导出文件。";
   $("#identity-hint").textContent = hint; updateInputCount();
   if (announce) notify(`${hint} 共 ${Number(data.message_count || 0).toLocaleString("zh-CN")} 条候选消息。${list(data.warnings).join(" ")}`);
 }
@@ -493,7 +498,8 @@ async function importFile(file) {
 async function preview() {
   if (!$("#consent").checked) { notify("请先确认双方同意将聊天用于本次分析。", true); $("#consent").focus(); return; }
   await busy("正在整理聊天预览", "核对发言人，遮盖常见联系方式，并保留原始消息编号。", async signal => {
-    await inspect(signal, false);
+    const inspection = await inspect(signal, false);
+    if (inspection.unattributed_count) throw new Error(`有 ${inspection.unattributed_count} 条消息缺少发送者/发送方向。文件名和手填昵称不等于消息归属；建议从导出工具选择 CSV/JSON（含 sender、isSend），或提供脱敏的 HTML 消息结构以适配。`);
     if (!$("#self-name").value.trim()) throw new Error("请填写你在聊天中的昵称，确保消息归属正确。");
     const result = await workerCall("import", { self_name: $("#self-name").value.trim(), partner_name: $("#partner-name").value.trim() || null }, { signal });
     state.conversation = result.summary; state.preview = result.preview; state.page = 0; state.inspectedRevision = -1;

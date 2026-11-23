@@ -147,11 +147,36 @@ function parseTXT(text) {
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 function unescapeHTML(text){return text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu,(_,e)=>{if(e[0]==='#'){const n=e[1].toLowerCase()==='x'?parseInt(e.slice(2),16):parseInt(e.slice(1),10);return n>0&&n<=0x10ffff?String.fromCodePoint(n):'';}return entities[e.toLowerCase()]||'';});}
 function attrs(token){const result={};const pattern=/([^\s=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu;pattern.lastIndex=(/^<\/?[\w:-]+/u.exec(token)||[''])[0].length;let m,count=0;while((m=pattern.exec(token))){if(++count>128)throw new Error('HTML 单个标签属性过多，请使用标准聊天结构。');result[m[1].toLowerCase()]=unescapeHTML(m[2]??m[3]??m[4]??'');}return result;}
+
+const HTML_SELF_CLASSES = new Set(['outgoing','sent','self','mine','from-me','my-message','message-self','message-out','message-right','chat-right','is-me','is-self','right']);
+const HTML_OTHER_CLASSES = new Set(['incoming','received','partner','other','theirs','from-them','their-message','message-other','message-in','message-left','chat-left','is-other','left']);
+const HTML_SELF_DIRECTIONS = new Set(['self','me','mine','outgoing','sent','from-me','own']);
+const HTML_OTHER_DIRECTIONS = new Set(['partner','other','incoming','received','from-them','them']);
+function htmlOwn(attrs,classes){
+  const values=[];
+  for(const key of ['data-is-self','data-is-send','data-is-mine']){
+    if(!Object.prototype.hasOwnProperty.call(attrs,key))continue;
+    const flag=ownFlag(attrs[key]);
+    if(flag===null)throw new Error('HTML 包含无法识别的发送方向属性 '+key+'；请检查导出文件。');
+    values.push(flag);
+  }
+  for(const key of ['data-direction','data-role']){
+    if(attrs[key]===undefined)continue;
+    const value=String(attrs[key]).trim().toLowerCase();
+    if(HTML_SELF_DIRECTIONS.has(value))values.push(true);
+    else if(HTML_OTHER_DIRECTIONS.has(value))values.push(false);
+  }
+  if(classes.some(c=>HTML_SELF_CLASSES.has(c.toLowerCase())))values.push(true);
+  if(classes.some(c=>HTML_OTHER_CLASSES.has(c.toLowerCase())))values.push(false);
+  if(new Set(values).size>1)throw new Error('HTML 消息的发送方向标记相互矛盾，请检查导出文件。');
+  return values.length?values[0]:null;
+}
+
 function parseHTML(text){
   const results=[],stack=[];let ordinal=0,tableHeaders=null,currentRow=null,skipTag=null;
   const tokens=/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+|</gu;let token;
   const ignored=new Set(['script','style','head','template','iframe','object','svg']);
-  const wrappers=new Set(['message','chat-message','message-item','chat-item','msg']);
+  const wrappers=new Set(['message','chat-message','message-item','chat-item','msg','message-row','chat-msg','chat-message-item']);
   const senderClasses=new Set(['sender','nickname','sender-name','message-sender','name']);
   const contentClasses=new Set(['content','message-text','text','message-content','bubble']);
   const timeClasses=new Set(['time','timestamp','message-time','datetime']);
@@ -174,8 +199,9 @@ function parseHTML(text){
       if(t.length>LIMITS.max_message_chars+4096)throw new Error('HTML 标签过长，请拆分超长内容。');
       const tag=(/^<([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();if(ignored.has(tag)){skipTag=tag;continue;}
       const a=attrs(t),parent=stack.at(-1),classes=(a.class||'').split(/\s+/u);let msg=parent?.msg,field=parent?.field;
-      const msgRoot=!msg&&(a['data-sender']!==undefined||classes.some(c=>wrappers.has(c)));
-      if(msgRoot){msg={sender:a['data-sender']||'',stamp:a['data-timestamp']||a['data-time']||'',content:'',attrContent:a['data-content'],own:ownFlag(a['data-is-self'])};field=a['data-sender']!==undefined?'content':null;}
+      const msgRoot=!msg&&(a['data-sender']!==undefined||classes.some(c=>wrappers.has(c))||(a['data-content']!==undefined&&['data-is-self','data-is-send','data-direction','data-role'].some(key=>a[key]!==undefined)));
+      if(msgRoot){msg={sender:a['data-sender']||'',stamp:a['data-timestamp']||a['data-time']||'',content:'',attrContent:a['data-content'],own:htmlOwn(a,classes)};field=a['data-sender']!==undefined?'content':null;}
+      else if(msg){const nestedDirection=htmlOwn(a,classes);if(nestedDirection!==null){if(msg.own!==null&&msg.own!==nestedDirection)throw new Error('HTML 同一消息具有矛盾的发送方向。');msg.own=nestedDirection;}}
       if(msg){if(classes.some(c=>senderClasses.has(c))){field='sender';if(!msg.senderFieldSeen){msg.sender='';msg.senderFieldSeen=true;}}else if(classes.some(c=>contentClasses.has(c)))field='content';else if(tag==='time'||classes.some(c=>timeClasses.has(c))){if(a.datetime){msg.stamp=a.datetime;field=null;}else{field='stamp';if(!msg.timeFieldSeen){msg.stamp='';msg.timeFieldSeen=true;}}}}
       const frame={tag,msg,field,msgRoot};
       if(tag==='tr'){currentRow={cells:[],header:false};frame.row=true;}
@@ -203,14 +229,27 @@ export function parseRecords(text,format='txt'){
 export function inspectRecords(records,format='txt'){
   const active=records.filter(r=>r.text),names=[...new Set(active.map(r=>r.sender).filter(Boolean))];
   if(names.length>2)throw new Error('识别到超过两位发送者，请按双人会话导出。');
-  const directions=new Map();for(const r of active)if(r.sender&&r.own!==null){if(directions.has(r.sender)&&directions.get(r.sender)!==r.own)throw new Error('同一昵称的发送方向发生冲突。');directions.set(r.sender,r.own);}
-  const self=names.find(n=>directions.get(n)===true)||names.find(n=>['我','本人','self'].includes(n))||null;
-  const other=names.find(n=>directions.get(n)===false)||(self?names.find(n=>n!==self):null)||null;
-  const warnings=[];if(!self)warnings.push('请明确选择哪位发送者是你，不会把第一位自动当作本人。');if(format==='html')warnings.push('HTML 的来源位置表示消息元素序号。');
-  return {speakers:names,has_direction:directions.size>0,suggested_self_name:self,suggested_partner_name:other,message_count:active.length,warnings};
+  const directions=new Map();
+  for(const r of active)if(r.sender&&r.own!==null){if(directions.has(r.sender)&&directions.get(r.sender)!==r.own)throw new Error('同一昵称的发送方向发生冲突。');directions.set(r.sender,r.own);}
+  const marked=active.filter(r=>r.own!==null),missing=active.filter(r=>!r.sender&&r.own===null);
+  const direction_counts={self:marked.filter(r=>r.own===true).length,partner:marked.filter(r=>r.own===false).length};
+  const has_direction=marked.length>0,unnamedButDirected=!names.length&&has_direction&&!missing.length;
+  const self=names.find(n=>directions.get(n)===true)||names.find(n=>['我','本人','self'].includes(n))||(unnamedButDirected?'我':null);
+  const other=names.find(n=>directions.get(n)===false)||(self?names.find(n=>n!==self):null)||(unnamedButDirected?'对方':null);
+  const warnings=[];
+  if(missing.length)warnings.push('有 '+missing.length+' 条消息既没有发送者字段，也没有可辨认的发送方向；仅填写聊天昵称不能自动恢复归属。');
+  else if(!self&&!has_direction)warnings.push('请明确选择哪位发送者是你，不会把第一位自动当作本人。');
+  if(format==='html'){
+    warnings.push('HTML 的来源位置表示消息元素序号。');
+    if(missing.length)warnings.push('部分 HTML 导出将消息藏在脚本中，或使用暂不支持的布局。建议优先导出包含 sender/isSend 的 CSV/JSON；脚本不会被执行。');
+    else if(!names.length&&has_direction)warnings.push('已从 HTML 发送方向标记识别两侧。请在预览页逐条核对，尤其是左右气泡样式。');
+  }
+  return {speakers:names,has_direction,suggested_self_name:self,suggested_partner_name:other,message_count:active.length,
+    unattributed_count:missing.length,direction_counts,warnings};
 }
 export async function normalizeRecords(records,format,{self_name='我',partner_name='',onProgress=()=>{},cancelled=()=>false}={}){
   const inspection=inspectRecords(records,format),names=inspection.speakers,directions=new Map();
+  if(inspection.unattributed_count)throw new Error('有 '+inspection.unattributed_count+' 条消息缺少发言人昵称和发送方向。仅填写双方昵称无法修复；请使用含 sender/isSend 的 CSV/JSON，或包含左右发送标记的聊天 HTML。');
   for(const r of records)if(r.sender&&r.own!==null)directions.set(r.sender,r.own);
   self_name=clean(self_name);partner_name=clean(partner_name)||names.find(n=>n!==self_name)||'';
   if(self_name===partner_name||(!self_name&&!directions.size))throw new Error('请确认两位不同的发言人。');
@@ -224,6 +263,7 @@ export async function normalizeRecords(records,format,{self_name='我',partner_n
     messages.push({id:'m'+String(r.row).padStart(6,'0'),role:own?'self':'partner',text,timestamp:r.stamp||null,source_row:r.row});characters+=text.length;
   }
   if(!messages.length)throw new Error('没有可分析的文本消息。');
+  if(messages.length>1&&(!messages.some(m=>m.role==='self')||!messages.some(m=>m.role==='partner')))throw new Error('本次只识别到聊天的一方；请检查导出文件是否完整，以及双方昵称/发送方向。为避免生成错误的双方画像，已暂停分析。');
   if(messages.every(m=>m.timestamp))messages.sort((a,b)=>a.timestamp.localeCompare(b.timestamp)||a.source_row-b.source_row);
   onProgress({stage:'normalize',done:records.length,total:records.length});
   return {messages,source_format:format,ignored_records:ignored,characters};
