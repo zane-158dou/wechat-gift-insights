@@ -51,7 +51,19 @@ export async function extractWetraceJsonFromZip(file){
     ensure(typeof DecompressionStream==='function','当前浏览器不支持 ZIP 解压，请手动解压后上传 chats/*.json。');
     try{
       const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      uncompressed=new Uint8Array(await new Response(stream).arrayBuffer());
+      const reader=stream.getReader(),chunks=[];let count=0;
+      while(true){
+        const {value,done}=await reader.read();
+        if(done)break;
+        count+=value.byteLength;
+        if(count>MAX_CHAT_JSON_BYTES){
+          await reader.cancel();
+          throw new Error('ZIP 解压超过安全限制。');
+        }
+        chunks.push(value);
+      }
+      uncompressed=new Uint8Array(count);let offset=0;
+      for(const chunk of chunks){uncompressed.set(chunk,offset);offset+=chunk.byteLength;}
     }catch{throw new Error('ZIP 聊天 JSON 解压失败，请手动解压后上传 JSON。');}
   }
   ensure(uncompressed.byteLength===entry.uncompressed,'ZIP 聊天 JSON 的解压长度不符。');
