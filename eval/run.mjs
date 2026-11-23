@@ -111,8 +111,13 @@ async function boundedModelBody(response,signal){
 export function createModelClient({endpoint,apiKey,model,allowNetwork=false,profile='browser'}={}){
  const settings=profileSettings(profile);
  if(!allowNetwork)throw new Error('Real model evaluation requires --allow-network; only synthetic fixtures will be sent.');
- if(!endpoint||!apiKey||!model)throw new Error('Set WGI_EVAL_ENDPOINT, WGI_EVAL_API_KEY and WGI_EVAL_MODEL for a real model run.');
- const url=new URL(endpoint);if(url.protocol!=='https:'||url.username||url.password)throw new Error('WGI_EVAL_ENDPOINT must be an HTTPS chat-completions endpoint without embedded credentials.');
+ // A model served on this machine (e.g. Ollama at http://localhost:11434/v1/chat/completions)
+ // may use plain HTTP and needs no key; every other endpoint must be HTTPS with a key.
+ let url;try{url=new URL(endpoint);}catch{throw new Error('Set WGI_EVAL_ENDPOINT, WGI_EVAL_API_KEY and WGI_EVAL_MODEL for a real model run.');}
+ const local=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+ if(!model||!local&&!apiKey)throw new Error('Set WGI_EVAL_ENDPOINT, WGI_EVAL_API_KEY and WGI_EVAL_MODEL for a real model run.');
+ if(url.username||url.password||url.protocol!=='https:'&&!(local&&url.protocol==='http:'))throw new Error('WGI_EVAL_ENDPOINT must be an HTTPS chat-completions endpoint (or http://localhost for a local model) without embedded credentials.');
+ apiKey||='local';
  return async (messages,{task='events'}={})=>{
   const signal=AbortSignal.timeout(90000);let response;
   try{response=await fetch(url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:`Bearer ${apiKey}`},body:JSON.stringify({model,messages,...(url.hostname==='api.deepseek.com'?{thinking:{type:'disabled'}}:{temperature:0.1}),max_tokens:task==='synthesis'?settings.synthesis_tokens:settings.event_tokens,response_format:{type:'json_object'}}),signal});}catch{throw new Error('Model request failed, timed out, or attempted a redirect; upstream details omitted.');}

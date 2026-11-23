@@ -185,6 +185,8 @@ def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Pro
     direct = [p for p in preferences if p["level"] != "inferred" and p["status"] != "historical"]
     blocked = request.exclude + tuple(p["label"] for p in direct
                                       if p["kind"] in {"avoid", "owns"} or p["status"] == "conflicted")
+    from .analysis import expand_allergens
+    blocked = tuple(dict.fromkeys(blocked + expand_allergens([p["label"] for p in direct if p["kind"] == "avoid"])))
     blocked_keywords = tuple(filter(None, map(keyword, blocked)))
     positive = [p for p in direct if p["kind"] in {"want", "like"}
                 and p["status"] != "conflicted"

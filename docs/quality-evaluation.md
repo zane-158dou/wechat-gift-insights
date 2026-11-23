@@ -70,7 +70,16 @@ node eval/run.mjs --mode gold-replay --profile browser --selection priority --st
 node eval/run.mjs --mode model --profile cloud --allow-network --strict --out /tmp/shili-model-eval.json
 ```
 
-不加 `--allow-network`、没有凭证或缺少模型名都会明确报错。真实运行会保留逐批事件输出、核验接受和拒绝数量、归纳结果、最终报告与推荐，便于人工复核；调用失败也记为失败案例，不会悄悄换成规则模式。只有 `finish_reason: stop` 且没有拒答才算完成；输出被截断、被中止、拒答或缺少结束状态，即使 JSON 恰好能解析也算失败。评测使用与本仓库网站一致的模型请求选项：官方 DeepSeek 接口禁用 thinking，其余接口 temperature 为 0.1。
+也可以在本机用 Ollama 运行与免费版同系列的小模型做近似评测。本机地址（`localhost`、`127.0.0.1`）可以用 HTTP，且不需要密钥。注意：Ollama 的量化格式与运行方式和浏览器里的 WebLLM 不同，结果只能作为免费模型能力的参考。
+
+```bash
+ollama pull qwen2.5:0.5b
+export WGI_EVAL_ENDPOINT=http://localhost:11434/v1/chat/completions
+export WGI_EVAL_MODEL=qwen2.5:0.5b
+node eval/run.mjs --mode model --profile browser --allow-network --out /tmp/shili-qwen05b.json
+```
+
+不加 `--allow-network`、没有凭证（本机地址除外）或缺少模型名都会明确报错。真实运行会保留逐批事件输出、核验接受和拒绝数量、归纳结果、最终报告与推荐，便于人工复核；调用失败也记为失败案例，不会悄悄换成规则模式。只有 `finish_reason: stop` 且没有拒答才算完成；输出被截断、被中止、拒答或缺少结束状态，即使 JSON 恰好能解析也算失败。评测使用与本仓库网站一致的模型请求选项：官方 DeepSeek 接口禁用 thinking，其余接口 temperature 为 0.1。
 
 评测客户端拒绝 HTTP 重定向，整个请求及响应体共用 90 秒截止时间；响应体按流读取，超过 256,000 字节立即取消并释放读取器。上游错误正文和未经识别的结束状态不会原样写入日志。
 
