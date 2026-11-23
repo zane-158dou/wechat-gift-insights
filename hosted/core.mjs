@@ -218,11 +218,107 @@ function parseHTML(text){
   if(!results.length)throw new Error('HTML 未找到带发送者的消息块或聊天表格，请使用标准样例结构。');
   return results;
 }
+
+/** Strict, non-executing adapter for 微迹 HTML exports.
+ * Only the first messages are in <main>; remaining messages live in a JSON
+ * string-array assigned to 'const pending'. They are data, not executable JS.
+ * This export marks almost every bubble '.msg.other' regardless of speaker:
+ * the authoritative sender is the 'date | nickname' line in '.meta'.
+ */
+function parseWeiJiNodes(source,startRow=0){
+  const results=[],stack=[];let current=null,ordinal=startRow;
+  const tokens=/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+|</gu;
+  function pushText(value){
+    if(!current)return;
+    const field=stack.at(-1)?.field;
+    if(field==='meta')current.meta+=unescapeHTML(value);
+    else if(field==='content')current.content+=unescapeHTML(value);
+    if(current.meta.length>LIMITS.max_message_chars||current.content.length>LIMITS.max_message_chars)
+      throw new Error('微迹导出存在超长消息，请拆分后导入。');
+  }
+  function finish(){
+    if(!current)return;
+    ordinal++;
+    if(ordinal>LIMITS.max_messages)throw new Error('聊天超过 60,000 条消息，请按日期拆分。');
+    const m=/^(\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d)(?:\s*[|｜]\s*(.*))?$/u.exec(current.meta.trim());
+    if(!m)throw new Error('微迹导出第 '+ordinal+' 条消息缺少可识别的时间与发言人信息。');
+    const sender=clean(m[2]||''),unknown=sender==='未知',system=current.isSystem||!sender;
+    // Quotes are intentionally not included: quoted text belongs to the
+    // original speaker, and must not be attributed to the person replying.
+    const text=(system||unknown||current.unsupportedMedia)?'':body(current.content);
+    results.push({row:ordinal,sender,text,stamp:timestamp(m[1]),own:null,session:'',
+      unknown_sender:unknown,system_message:system,unsupported_media:current.unsupportedMedia});
+    current=null;
+  }
+  let token;
+  while((token=tokens.exec(source))){
+    const t=token[0];
+    if(t.startsWith('<!--')||t.startsWith('<!'))continue;
+    if(t.startsWith('</')){
+      const tag=(/^<\/\s*([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();
+      const ix=stack.map(f=>f.tag).lastIndexOf(tag);
+      if(ix<0)continue;
+      const removed=stack.splice(ix);
+      for(const frame of removed.reverse())if(frame.messageRoot)finish();
+    }else if(t[0]==='<'){
+      if(t.length>LIMITS.max_message_chars+4096)throw new Error('微迹 HTML 标签过长，请拆分后导入。');
+      const tag=(/^<([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();
+      const a=attrs(t),classes=(a.class||'').split(/\s+/u);
+      let field=stack.at(-1)?.field||null,messageRoot=false;
+      if(tag==='div'&&classes.includes('msg')){
+        if(current)throw new Error('微迹 HTML 消息发生异常嵌套。');
+        current={meta:'',content:'',isSystem:classes.includes('system'),unsupportedMedia:false};
+        messageRoot=true;field=null;
+      }else if(current){
+        if(classes.includes('meta'))field='meta';
+        else if(classes.includes('bubble')){
+          field='content';
+          if(classes.some(c=>['bubble-media','bubble-file','bubble-voip'].includes(c)))current.unsupportedMedia=true;
+        }
+        else if(classes.includes('quote-block')||classes.includes('quote-content'))field=null;
+      }
+      if(!['img','br','input','meta','link','hr','source','wbr'].includes(tag)&&!t.endsWith('/>'))
+        stack.push({tag,field,messageRoot});
+      else if(messageRoot)finish();
+      if(tag==='br')pushText('\n');
+    }else pushText(t);
+  }
+  for(const frame of stack.reverse())if(frame.messageRoot)finish();
+  return results;
+}
+function parseWeiJiHTML(text){
+  if(!/<title>[^<]{0,256}微迹导出<\/title>/u.test(text.slice(0,4096)))
+    throw new Error('不是可识别的微迹导出文件。');
+  const main=/<main\s+id=["']chatMessages["']\s*>/u.exec(text);
+  if(!main)throw new Error('微迹导出缺少 chatMessages 节点。');
+  const start=main.index+main[0].length,end=text.indexOf('</main>',start);
+  if(end<0)throw new Error('微迹导出未正确关闭消息区域。');
+  const first=parseWeiJiNodes(text.slice(start,end));
+  // Parse only the known JSON literal. Do not evaluate or run HTML scripts.
+  const pendingMatch=/const pending\s*=\s*(\[[\s\S]*?\])\s*;\s*if\s*\(!Array\.isArray\(pending\)/u.exec(text.slice(end));
+  if(!pendingMatch)throw new Error('微迹导出中的后续消息数组不可识别。请重新从原导出工具获取完整文件。');
+  let pending;
+  try{pending=JSON.parse(pendingMatch[1]);}
+  catch{throw new Error('微迹导出中的后续消息数据格式不正确。');}
+  if(!Array.isArray(pending)||pending.length+first.length>LIMITS.max_messages||
+     pending.some(value=>typeof value!=='string'||value.length>LIMITS.max_message_chars+4096))
+    throw new Error('微迹后续消息内容或数量不符合安全限制。');
+  const rest=parseWeiJiNodes(pending.join(''),first.length);
+  if(rest.length!==pending.length)throw new Error('微迹后续消息数量不一致，可能存在截断或无法解析的消息。');
+  const records=first.concat(rest);
+  const declared=/<p>\s*私聊\s*[|｜]\s*(\d+)\s*条消息\s*<\/p>/u.exec(text.slice(0,start));
+  if(declared&&Number(declared[1])!==records.length)
+    throw new Error('微迹导出标称 '+declared[1]+' 条消息，但实际只解析到 '+records.length+' 条；已停止分析，避免遗漏。');
+  return records;
+}
+
 export function parseRecords(text,format='txt'){
   const fmt=format.toLowerCase()==='htm'?'html':format.toLowerCase();
   const parser={txt:parseTXT,csv:parseCSV,json:parseJSON,html:parseHTML}[fmt];
   if(!parser)throw new Error('请选择 TXT、CSV、JSON 或 HTML。');
-  const records=parser(text);checkSize(records);
+  const records=fmt==='html'&&/<title>[^<]{0,256}微迹导出<\/title>/u.test(text.slice(0,4096))
+    ? parseWeiJiHTML(text) : parser(text);
+  checkSize(records);
   const sessions=new Set(records.map(r=>r.session).filter(Boolean));if(sessions.size>1)throw new Error('请导入同一个双人私聊会话。');
   return {records,format:fmt};
 }
@@ -239,13 +335,17 @@ export function inspectRecords(records,format='txt'){
   const warnings=[];
   if(missing.length)warnings.push('有 '+missing.length+' 条消息既没有发送者字段，也没有可辨认的发送方向；仅填写聊天昵称不能自动恢复归属。');
   else if(!self&&!has_direction)warnings.push('请明确选择哪位发送者是你，不会把第一位自动当作本人。');
+  const unknown_sender_count=records.filter(r=>r.unknown_sender).length;
+  const unsupported_media_count=records.filter(r=>r.unsupported_media).length;
+  if(unknown_sender_count)warnings.push('有 '+unknown_sender_count+' 条发送者为“未知”的消息已排除，避免错误地将其归到任意一方。');
+  if(unsupported_media_count)warnings.push('有 '+unsupported_media_count+' 条无可用文本的图片、文件或通话消息未参与画像分析。');
   if(format==='html'){
     warnings.push('HTML 的来源位置表示消息元素序号。');
     if(missing.length)warnings.push('部分 HTML 导出将消息藏在脚本中，或使用暂不支持的布局。建议优先导出包含 sender/isSend 的 CSV/JSON；脚本不会被执行。');
     else if(!names.length&&has_direction)warnings.push('已从 HTML 发送方向标记识别两侧。请在预览页逐条核对，尤其是左右气泡样式。');
   }
   return {speakers:names,has_direction,suggested_self_name:self,suggested_partner_name:other,message_count:active.length,
-    unattributed_count:missing.length,direction_counts,warnings};
+    unattributed_count:missing.length,unknown_sender_count,unsupported_media_count,direction_counts,warnings};
 }
 export async function normalizeRecords(records,format,{self_name='我',partner_name='',onProgress=()=>{},cancelled=()=>false}={}){
   const inspection=inspectRecords(records,format),names=inspection.speakers,directions=new Map();
