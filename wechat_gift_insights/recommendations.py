@@ -155,6 +155,8 @@ def gift_directions(preferences, request, blocked):
 
 def recommend_for_report(report, request: GiftRequest, products=(), *, recipient="partner", answers=None):
     """Apply recipient preferences and factual product constraints, then add ideas."""
+    if report["profiles"][recipient].get("limits", {}).get("hard_constraints_omitted"):
+        raise ValueError("收礼人的忌讳、已有物品或冲突线索超出报告容量；请缩短日期范围后重新分析，再生成选礼建议。")
     answers = answers or {}
     preferences = report["profiles"][recipient]["preferences"]
     latest = max((datetime.fromisoformat(p["last_seen"]) for p in preferences if p.get("last_seen")), default=None)

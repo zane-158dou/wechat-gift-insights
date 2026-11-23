@@ -204,7 +204,7 @@ async function importFile(file) {
   const format = extension === "htm" ? "html" : extension;
   if (!["txt", "csv", "json", "html"].includes(format)) { notify("请选择 TXT、CSV、JSON 或 HTML 聊天文件。", true); return; }
   await busy("正在读取聊天文件", "文件只会进入本次页面会话；下一步可以预览和删改。", async signal => {
-    const result = await readFile(file, state.config?.limits?.max_input_bytes || 24 * 1024 * 1024);
+    const result = await readFile(file, state.config?.limits?.max_input_bytes || 64 * 1024 * 1024);
     $("#chat-text").value = result.text;
     $("#input-format").value = format;
     $("#upload-title").textContent = file.name;
@@ -447,6 +447,7 @@ function renderProfiles() {
   const profiles = ["self", "partner"].map(role => {
     const profile = report.profiles?.[role] || {};
     const body = node("div", { class: "profile-body" });
+    if (profile.limits?.note) body.append(node("p", { class: "empty-insight", role: "status", text: profile.limits.note }));
     for (const [index, kind] of ["want", "like", "owns", "avoid"].entries()) {
       const preferences = list(profile.preferences).filter(item => item.kind === kind);
       body.append(category(KIND_NAMES[kind], index + 1, preferences.length ? preferences.map(item => preferenceCard(role, item)) : [node("p", { class: "empty-insight", text: kind === "owns" ? "暂无明确的已有物品线索，可以手动补充。" : "这段聊天里还没有足够明确的线索。" })], preferences.length));
@@ -683,7 +684,7 @@ function clearSession() {
   $("#consent").checked = false; $("#remote-consent").checked = false;
   $("#gift-form").reset(); $("#catalog-file").value = "";
   $("#upload-title").textContent = "点击选择文件，或拖到这里";
-  $("#upload-caption").textContent = "TXT · CSV · JSON · HTML  /  最大 24 MiB";
+  $("#upload-caption").textContent = "TXT · CSV · JSON · HTML  /  最大 64 MiB";
   $("#identity-hint").textContent = "导出自带发送方向时，会先按文件中的标记识别。";
   $("#catalog-status").textContent = state.config?.catalog_count ? `服务端已配置 ${state.config.catalog_count} 条商品。` : "尚未添加商品库。";
   show("#clear-catalog", false); show("#festival-field", false);

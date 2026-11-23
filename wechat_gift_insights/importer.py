@@ -12,8 +12,9 @@ import unicodedata
 
 
 CHINA_TIME = timezone(timedelta(hours=8))
-MAX_INPUT_BYTES = 24 * 1024 * 1024
+MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_MESSAGES = 60_000
+MAX_MESSAGE_CHARS = 256_000
 ROLES = ("self", "partner")
 FORMAT = "wechat-gift-insights"
 STAMP = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
@@ -61,7 +62,7 @@ def _direction(row: dict) -> bool | None:
     return flags[0]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Message:
     id: str
     role: str
@@ -77,7 +78,7 @@ class Message:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Conversation:
     messages: tuple[Message, ...]
     source_format: str
@@ -91,7 +92,7 @@ class Conversation:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Record:
     row: int
     sender: str
@@ -434,9 +435,18 @@ def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
     if document.get("version") != 1 or not isinstance(rows, list) or not 0 < len(rows) <= MAX_MESSAGES:
         raise ValueError("结构化聊天文件的版本或消息列表无效。")
     messages = {}
+    text_bytes = 0
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("结构化聊天中有无效消息。")
+        raw_text = row.get("text")
+        if not isinstance(raw_text, str):
+            raise ValueError("结构化聊天中有无效的消息。")
+        if len(raw_text) > MAX_MESSAGE_CHARS:
+            raise ValueError("单条消息超过 256,000 字符，请拆分长文后重新导入。")
+        text_bytes += len(raw_text.encode("utf-8", errors="replace"))
+        if text_bytes > MAX_INPUT_BYTES:
+            raise ValueError("聊天内容超过 64 MiB，请按日期拆分。")
         source = row.get("source_row")
         if type(source) is not int or not 0 < source <= MAX_INPUT_BYTES:
             raise ValueError("结构化聊天中有无效来源位置。")
@@ -451,9 +461,21 @@ def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
     return Conversation(tuple(messages.values()), origin if origin in ("txt", "csv", "json", "html") else "json", count)
 
 
+def conversation_from_document(document: dict) -> Conversation:
+    """Validate normalized browser data without a JSON encode/decode round trip.
+
+    The HTTP body has a separate size limit. Direct Python callers receive the
+    same role, provenance, message-count and aggregate-text checks as imports.
+    Edited text is anonymized again; this is not a trust shortcut.
+    """
+    if not isinstance(document, dict) or document.get("format") != FORMAT:
+        raise ValueError("请先导入聊天并确认消息归属。")
+    return _structured(document, ())
+
+
 def _input(text: str, input_format: str) -> tuple[str, str]:
     if not isinstance(text, str) or len(text) > MAX_INPUT_BYTES or len(text.encode("utf-8", errors="replace")) > MAX_INPUT_BYTES:
-        raise ValueError("聊天内容超过 24 MiB，请按日期拆分。")
+        raise ValueError("聊天内容超过 64 MiB，请按日期拆分。")
     if not isinstance(input_format, str):
         raise ValueError("请选择 TXT、CSV、JSON 或 HTML。")
     input_format = input_format.lower().lstrip(".")
@@ -487,6 +509,8 @@ def _read_records(text: str, input_format: str) -> tuple[list[Record], set[str],
 def _record_metadata(records: list[Record]) -> tuple[list[Record], list[str], dict[str, bool]]:
     if len(records) > MAX_MESSAGES:
         raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
+    if any(len(record.text) > MAX_MESSAGE_CHARS for record in records):
+        raise ValueError("单条消息超过 256,000 字符，请拆分长文后重新导入。")
     candidates = [record for record in records if record.text]
     names = list(dict.fromkeys(record.sender for record in candidates if record.sender))
     if len(names) > 2:
@@ -585,7 +609,7 @@ def load_chat(path: str | Path, **names) -> Conversation:
     with file.open("rb") as stream:
         content = stream.read(MAX_INPUT_BYTES + 1)
     if len(content) > MAX_INPUT_BYTES:
-        raise ValueError("聊天文件超过 24 MiB，请按日期拆分。")
+        raise ValueError("聊天文件超过 64 MiB，请按日期拆分。")
     text = decode_chat_bytes(content)
     return parse_chat(text, file.suffix.lower().removeprefix("."), **names)
 
@@ -597,7 +621,7 @@ def decode_chat_bytes(content: bytes) -> str:
     converted by the user, to avoid silently producing a corrupted transcript.
     """
     if not isinstance(content, bytes) or len(content) > MAX_INPUT_BYTES:
-        raise ValueError("聊天文件超过 24 MiB，请按日期拆分。")
+        raise ValueError("聊天文件超过 64 MiB，请按日期拆分。")
     if b"\x00" in content:
         raise ValueError("文件含二进制内容或使用 UTF-16；请另存为 UTF-8 或 GB18030。")
     for encoding in ("utf-8-sig", "gb18030"):

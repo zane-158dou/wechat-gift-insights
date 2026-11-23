@@ -7,6 +7,7 @@ Person Behavior Analysis; see docs/reference-projects.md for the source review.
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
+from heapq import nlargest
 import re
 from statistics import median
 
@@ -17,6 +18,7 @@ from .importer import Conversation, Message, ROLES, anonymize
 PREFERENCES = ("want", "like", "avoid", "owns")
 EXPRESSIONS = ("emotion", "intent", "style")
 EVIDENCE_LIMIT = 3
+MAX_PROFILE_PREFERENCES = 1000
 CLAUSE = re.compile(r"([^，,。.!！?？；;\n]+)([？?]?)")
 TIME_PREFIX = r"(?:现在|最近|以前|之前|一向|一直|原来|从前)"
 START = rf"^(?:我(?:自己)?\s*)?(?:{TIME_PREFIX}\s*)?(?:我\s*)?"
@@ -57,7 +59,7 @@ CUES = {
 CUES = {kind: {label: re.compile(pattern) for label, pattern in labels.items()} for kind, labels in CUES.items()}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Observation:
     kind: str
     label: str
@@ -138,8 +140,10 @@ def _chronological(item: Observation) -> tuple:
 
 
 def _evidence(observations: list[Observation]) -> list[dict]:
-    ordered = sorted(_distinct(observations), key=_chronological, reverse=True)
-    return [item.evidence() for item in ordered[:EVIDENCE_LIMIT]]
+    # Most repeated terms have thousands of citations but the report needs
+    # only the latest three. Avoid sorting the whole history for every field.
+    latest = nlargest(EVIDENCE_LIMIT, _distinct(observations), key=_chronological)
+    return [item.evidence() for item in latest]
 
 
 def _preference(items: list[Observation], counter: list[Observation], status: str) -> dict:
@@ -224,7 +228,51 @@ def _review(preferences: list[dict], edits: list[dict], role: str) -> None:
             })
 
 
-def _profile(messages: list[Message], observations: list[Observation], edits: list[dict], role: str) -> dict:
+def _hard_constraint(preference: dict) -> bool:
+    return (preference["kind"] in ("avoid", "owns")
+            or preference["status"] == "conflicted" or bool(preference.get("counter_evidence")))
+
+
+def _compact_preferences(preferences: list[dict]) -> tuple[list[dict], dict]:
+    """Bound report size after processing every message, with explicit coverage.
+
+    Constraints are selected before positives. If even those cannot all fit,
+    gift matching is blocked instead of forgetting a contraindication. The
+    original transcript is never presented as fully retained in this summary.
+    """
+    found = len(preferences)
+    if found <= MAX_PROFILE_PREFERENCES:
+        selected, omitted = preferences, []
+    else:
+        def priority(entry):
+            position, preference = entry
+            return (
+                _hard_constraint(preference),
+                preference["level"] == "user_confirmed",
+                preference["kind"] == "want" and preference["status"] != "historical",
+                preference["status"] != "historical",
+                preference.get("last_seen") or "",
+                preference.get("support_count", 0), position,
+            )
+        indices = {index for index, _ in nlargest(MAX_PROFILE_PREFERENCES, enumerate(preferences), key=priority)}
+        selected = [preference for index, preference in enumerate(preferences) if index in indices]
+        omitted = [preference for index, preference in enumerate(preferences) if index not in indices]
+    counts = Counter(item["kind"] for item in omitted)
+    hard_omitted = any(_hard_constraint(item) for item in omitted)
+    limits = {
+        "max_preferences": MAX_PROFILE_PREFERENCES, "preferences_found": found,
+        "preferences_returned": len(selected), "preferences_omitted": len(omitted),
+        "omitted_by_kind": {kind: counts[kind] for kind in PREFERENCES},
+        "hard_constraints_omitted": hard_omitted,
+        "selection_policy": "constraints_then_confirmations_wishes_and_recent_preferences",
+        "note": (f"已检查全部消息，共找到 {found} 项偏好；报告保留 {len(selected)} 项，"
+                 f"省略 {len(omitted)} 项。优先保留忌讳、已有物品、相反线索和明确愿望。"
+                 + ("部分限制条件超出容量，已暂停选礼；请缩短日期范围后重新分析。" if hard_omitted else "")) if omitted else "",
+    }
+    return selected, limits
+
+
+def _profile(message_count: int, observations: list[Observation], edits: list[dict], role: str) -> dict:
     by_term = defaultdict(list)
     by_expression = defaultdict(list)
     for item in observations:
@@ -234,6 +282,7 @@ def _profile(messages: list[Message], observations: list[Observation], edits: li
             by_expression[(item.kind, item.label)].append(item)
     preferences = [preference for group in by_term.values() for preference in _resolve(group)]
     _review(preferences, edits, role)
+    preferences, limits = _compact_preferences(preferences)
     expressions = {kind: {} for kind in EXPRESSIONS}
     for (kind, label), items in by_expression.items():
         observed = [item for item in items if item.level == "observed"]
@@ -248,7 +297,7 @@ def _profile(messages: list[Message], observations: list[Observation], edits: li
             entry["inferred"] = {"count": len(_distinct(inferred)), "evidence": _evidence(inferred)}
         expressions[kind][label] = entry
     return {
-        "message_count": len(messages), "preferences": preferences, "expressions": expressions,
+        "message_count": message_count, "preferences": preferences, "expressions": expressions, "limits": limits,
     }
 
 
@@ -286,15 +335,21 @@ def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, cata
     """Combine direct evidence, optional model observations, and product matching."""
     corrections = _edits(edits)
     messages = conversation.messages
-    records = [item for message in messages for item in _extract(message)]
+    records = {role: [] for role in ROLES}
+    counts = Counter()
+    for message in messages:
+        counts[message.role] += 1
+        records[message.role].extend(_extract(message))
     semantic = {"mode": "local-rules", "rule_messages_processed": len(messages),
+                "rule_coverage_complete": True,
                 "synthesis": {"status": "not_configured"}}
     if model:
         inferred, semantic = model.observe(messages)
         semantic["rule_messages_processed"] = len(messages)
-        records.extend(inferred)
-    profiles = {role: _profile([message for message in messages if message.role == role],
-                               [item for item in records if item.source.role == role], corrections, role)
+        semantic["rule_coverage_complete"] = True
+        for item in inferred:
+            records[item.source.role].append(item)
+    profiles = {role: _profile(counts[role], records[role], corrections, role)
                 for role in ROLES}
     if model and callable(getattr(model, "summarize_profiles", None)):
         synthesis, synthesis_stats = model.summarize_profiles(profiles)
@@ -314,6 +369,8 @@ def analyze(conversation: Conversation, *, gift: GiftRequest | None = None, cata
         "profiles": profiles, "interaction": _interaction(messages), "semantic": semantic,
     }
     if gift:
+        if profiles["partner"]["limits"]["hard_constraints_omitted"]:
+            raise ValueError("收礼人的忌讳、已有物品或冲突线索超出报告容量；请缩短日期范围后重新分析，再生成选礼建议。")
         latest = max((message.timestamp for message in messages if message.timestamp), default=None)
         result = recommend(profiles["partner"]["preferences"], gift, catalog, latest)
         boundaries = profiles["partner"]["expressions"]["style"].get("表达具体边界")

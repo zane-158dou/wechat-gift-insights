@@ -15,7 +15,7 @@ from .samples import sample
 from .service import Settings, analyze_input, export_input, inspect_input, preview_input, recommend_input, review_input
 
 
-MAX_REQUEST_BYTES = 32 * 1024 * 1024
+MAX_REQUEST_BYTES = 96 * 1024 * 1024
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
                 "/app.css": ("app.css", "text/css"), "/app.js": ("app.js", "text/javascript")}
@@ -33,7 +33,7 @@ class AppServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GiftInsights/0.2"
+    server_version = "GiftInsights/0.3"
     sys_version = ""
 
     def log_message(self, *_args):
@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parts.path == "/api/config":
             self._send(200, self.server.settings.public())
         elif parts.path == "/api/health":
-            self._send(200, {"status": "ok", "version": "0.2.0"})
+            self._send(200, {"status": "ok", "version": "0.3.0"})
         elif parts.path == "/api/sample":
             try:
                 fmt = parse_qs(parts.query, max_num_fields=10).get("format", ["txt"])[0]
@@ -121,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if not 0 < length <= MAX_REQUEST_BYTES:
-            self._send(413, {"error": "请求为空或超过 32 MiB，请缩短聊天片段。"})
+            self._send(413, {"error": "请求为空或超过 96 MiB，请按日期拆分聊天。"})
             return
         path = urlsplit(self.path).path
         actions = {"/api/inspect": inspect_input, "/api/preview": preview_input,
@@ -133,6 +133,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         acquired = False
         try:
+            # Acquire before reading/decoding a large body. Otherwise a burst
+            # of 60k-message imports can exhaust memory while waiting for an
+            # analysis slot that used to be checked only after JSON parsing.
+            acquired = self.server.analysis_slots.acquire(blocking=False)
+            if not acquired:
+                self._send(429, {"error": "已有请求正在处理，请稍后重试。"})
+                return
             self.connection.settimeout(20)
             raw = self.rfile.read(length)
             if len(raw) != length:
@@ -140,11 +147,6 @@ class Handler(BaseHTTPRequestHandler):
             document = json.loads(raw.decode("utf-8"), parse_constant=lambda _: (_ for _ in ()).throw(ValueError("JSON 不允许非有限数字。")))
             if not isinstance(document, dict):
                 raise ValueError("请求须为 JSON 对象。")
-            if path == "/api/analyze":
-                acquired = self.server.analysis_slots.acquire(blocking=False)
-                if not acquired:
-                    self._send(429, {"error": "已有分析正在运行，请稍后重试。"})
-                    return
             result = actions[path](document)
             self._send(200, result)
         except (ValueError, UnicodeError) as exc:

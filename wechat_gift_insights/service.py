@@ -15,13 +15,14 @@ from urllib.parse import urlsplit
 
 from .analysis import PREFERENCES, _edits, _review, analyze
 from .gifts import GiftRequest, load_catalog, parse_catalog
-from .importer import CHINA_TIME, MAX_INPUT_BYTES, ROLES, anonymize, inspect_chat, parse_chat, parse_timestamp
+from .importer import (CHINA_TIME, MAX_INPUT_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGES, ROLES, anonymize,
+                       conversation_from_document, inspect_chat, parse_chat, parse_timestamp)
 from .model import ChatModel, _loopback
 from .recommendations import ownership_question, recommend_for_report
 from .report import to_markdown
 
 
-MAX_WEB_MESSAGES = 10_000
+MAX_WEB_MESSAGES = MAX_MESSAGES
 ENV_KEYS = {"WGI_MODEL_NAME", "WGI_MODEL", "WGI_MODEL_URL", "WGI_MODEL_KEY", "DASHSCOPE_API_KEY",
             "WGI_MODEL_MAX_MESSAGES", "WGI_MODEL_MAX_BATCHES", "WGI_MODEL_TIMEOUT", "WGI_CATALOG"}
 
@@ -86,8 +87,9 @@ class Settings:
         return {"model": {"configured": bool(self.model_name), "name": self.model_name,
                           "remote": self.remote, "host": urlsplit(self.model_url).hostname if self.model_name else "",
                           "max_messages": self.max_messages, "max_batches": self.max_batches},
-                "limits": {"max_input_bytes": MAX_INPUT_BYTES, "max_messages": MAX_WEB_MESSAGES},
-                "catalog_count": len(self.catalog), "version": "0.2.0"}
+                "limits": {"max_input_bytes": MAX_INPUT_BYTES, "max_messages": MAX_WEB_MESSAGES,
+                           "max_message_chars": MAX_MESSAGE_CHARS},
+                "catalog_count": len(self.catalog), "version": "0.3.0"}
 
 
 def _text(value, name, limit=300, *, empty=True):
@@ -119,7 +121,7 @@ def preview_input(payload):
                       self_name=_text(payload.get("self_name", "我"), "本人昵称", 48, empty=False),
                       partner_name=_text(payload.get("partner_name") or "", "对方昵称", 48) or None)
     if len(chat.messages) > MAX_WEB_MESSAGES:
-        raise ValueError("网页每次最多分析 10,000 条文本消息，请按日期拆分后导入。")
+        raise ValueError("网页每次最多分析 60,000 条文本消息，请按日期拆分后导入。")
     warnings = ["已做基础脱敏；请继续检查地址、工作信息等内容，删除不需要分析的消息。"]
     if chat.source_format == "html":
         warnings.append("HTML 的来源位置表示消息元素序号；页面脚本和外部资源不会执行或加载。")
@@ -131,9 +133,9 @@ def analyze_input(payload, settings):
     document = payload.get("conversation")
     if not isinstance(document, dict):
         raise ValueError("请先导入聊天并确认消息归属。")
-    chat = parse_chat(json.dumps(document, ensure_ascii=False), "json")
+    chat = conversation_from_document(document)
     if len(chat.messages) > MAX_WEB_MESSAGES:
-        raise ValueError("网页每次最多分析 10,000 条文本消息，请缩短片段。")
+        raise ValueError("网页每次最多分析 60,000 条文本消息，请缩短片段。")
     use_model = _bool(payload.get("use_model", False), "模型开关")
     model = None
     if use_model:
@@ -200,7 +202,10 @@ def checked_report(raw):
                 _validate_evidence(entry.get("evidence", []), role)
         for field_name in ("behavior_patterns", "personality_hypotheses", "gifting_style"):
             entries = profile.setdefault(field_name, [])
-            if not isinstance(entries, list) or len(entries) > 100:
+            # Rule-derived entries may mirror every accepted preference,
+            # including preferences subsequently added through user review.
+            limit = 5000 if field_name == "gifting_style" else 100
+            if not isinstance(entries, list) or len(entries) > limit:
                 raise ValueError("报告中的人物归纳列表无效。")
             for entry in entries:
                 if (not isinstance(entry, dict) or entry.get("source") not in {"rules", "model"}

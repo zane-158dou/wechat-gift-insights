@@ -1,0 +1,75 @@
+# 公开版部署与模型模式（0.3.0）
+
+公开版位于 `hosted/`，保留独立 Python 工具。共享的是产品逻辑与报告结构；公开网站不暴露本机 Python 服务。
+
+## 用户怎么使用
+
+用户打开 HTTPS 网址，在三步页面中导入聊天、确认画像、填写送礼动机并查看建议。普通用户不需安装 Python、运行终端或编辑 `.env`。
+
+免费版预设 **Qwen2.5-0.5B-Instruct**（WebLLM 0.2.89，4 bit）。第一次点击模型分析时从官方 MLC/Hugging Face 源下载权重，显示下载进度；后续可复用浏览器的模型缓存。聊天在独立 Worker 内分析，不上传到模型供应商。浏览器需要 HTTPS / localhost 和可用 WebGPU。小模型对复杂语义的能力有限，每条输出仍要经过消息 ID、角色、逐字引文校验，用户需要确认。
+
+不支持 WebGPU、下载失败或显存不足时，页面明确解释，用户可以主动选择「基础线索预览」或高级自定义模型。基础预览只做规则分析，不标为 LLM 成功。公开网址可访问不代表每一种浏览器均能运行本地模型。
+
+高级版在弹窗中选择通义千问（北京）、DeepSeek 或 OpenAI，填写模型名和 API Key。密钥只存在当前页面内存与单次服务端转发请求中；不会出现在报告、URL、localStorage 或日志。供应商按用户自己的账户计费。发送前要求双方同意与远程分析确认。端点由服务端固定，不允许把代理指向任意地址。
+
+## 免费与收费的实际状态
+
+当前上线模式为 **免费默认模型 + 高级版内测开放（暂不收费）**。没有连接收单商户、支付订单或自动续费，不显示虚构的支付成功，也不假设用户已经付款。
+
+代码提供 `WGI_PRO_MODE=licensed` 的服务端授权模式。此时前端标记不能解锁：模型代理验证绑定登录用户、有效期和 HMAC 签名的授权；激活成功的凭据使用 HttpOnly / Secure / SameSite cookie。需要先确定真实商户与定价，再把付款回调、订单幂等、退款/撤销和权限发放连起来。当前手动授权工具只适合运营人员在**真实支付已确认**后发放，不是支付接口。
+
+```sh
+# 运营人员在服务端保管同一 WGI_LICENSE_SECRET（至少 32 字符）
+node hosted/issue-license.mjs <登录用户ID> 30
+```
+
+签名密钥必须放在部署平台运行时密钥中，不写进仓库。正式收费前还应加入持久授权记录与撤销机制；目前单个已签发授权在到期或整体轮换密钥之前有效。
+
+## 承载能力与数据流
+
+公开版：每次最多 **60,000 条 / 32 MiB**，文件以可转移 ArrayBuffer 交给后台 Worker。主页面只保留统计、当页 30 条预览和有界报告；编辑发送单条差异，不重复传输整份聊天。解析、分人、规则扫描分阶段返回进度，可取消重试。聊天原文和完整禁忌/已有物品集合保留在会话 Worker 内。
+
+每人默认最多展示 160 条偏好，报告显示省略数量；完整排除集合仍在 Worker 推荐环节生效。导出是摘要，明确说明展示范围。清除、刷新和关闭页面会丢弃聊天与已分析内容；需要保留时由用户主动导出。
+
+**全量规则扫描与 LLM 精读范围不同**：所有保留消息均参与规则扫描；模型默认最多精读 12 个优先线索 / 时间分布片段，浏览器每批上限 1,800 字符 / 20 条，远程每批 6,000 字符 / 40 条。长消息分段，不把未处理尾部算作已处理。报告分别披露消息/字符覆盖、失败批次、未处理部分和归纳阶段状态。续跑仅重试未完成片段，不重复已完成的调用。
+
+没有聊天数据库，也没有后台保存的可恢复任务。浏览器关闭后不能继续服务器任务。超过上限需要按日期拆分；单个文件大小并不等于模型上下文大小。
+
+## 本地开发公开版
+
+要求 Node.js 22+：
+
+```sh
+cd hosted
+npm ci
+npm run build
+npm run dev
+```
+
+开发服务器监听 `0.0.0.0:3000`，用于开发，不是公网部署。它会剥离模拟登录头；可信身份只由部署平台注入。
+
+`npm run build` 生成独立 `dist/server/index.js` Worker 模块，含静态资源与代理 API。`dist/assets.json` 只供开发预览。构建使用固定版本 WebLLM 和 esbuild，依赖锁定在 package-lock.json。生产部署需提供标准 Worker `fetch(request, env)` 运行环境和 HTTPS。
+
+## 运行时变量（仅运营人员）
+
+| 变量 | 默认 | 作用 |
+| --- | --- | --- |
+| `WGI_PRO_MODE` | `trial` | `licensed` 启用服务端付费授权门禁 |
+| `WGI_LICENSE_SECRET` | 未配置 | HMAC 签名密钥，至少 32 字符；作为密钥管理 |
+| `WGI_FREE_CLOUD_ENABLED` | 未配置 | `1` 才允许已登录用户使用运营方默认云模型 |
+| `WGI_MODEL_API_KEY` | 未配置 | 运营方默认云模型密钥；匿名用户仍使用浏览器模型 |
+| `WGI_MODEL_PROVIDER` | `qwen` | 默认云模型供应商，只能选预设 ID |
+| `WGI_MODEL_NAME` | 供应商默认 | 默认云模型名称 |
+
+此次不启用运营方云模型。云模型代理有有界请求、最多 8 个在途请求 / Worker 实例、每主体每分钟 30 请求 / 实例、75 秒端到端超时和响应上限；这些是单实例保护，不是跨实例的账单配额。若将运营方密钥作为商业免费额度公开提供，需要补上持久全局配额与供应商预算上限。
+
+## 验证与依赖
+
+- 公开版逻辑：`node --test tests/hosted-*.test.mjs`。
+- Python：`python -m unittest discover -s tests -v`。
+- 大文件数据与方法：[large-input-validation.md](large-input-validation.md)。合成数据运行成绩不是所有设备的性能保证。
+- WebLLM 官方：[入门要求](https://webllm.mlc.ai/docs/user/get_started.html)、[基本 API](https://webllm.mlc.ai/docs/user/basic_usage.html)、[源码](https://github.com/mlc-ai/web-llm)。
+- Qwen MLC 权重：[官方转换模型](https://huggingface.co/mlc-ai/Qwen2.5-0.5B-Instruct-q4f16_1-MLC)。
+- 千问端点：[官方地域与 Base URL](https://www.alibabacloud.com/help/en/model-studio/base-url)。北京共享端点仍可使用，API Key 须属于相同地域；Coding Plan / Token Plan 密钥不能用于此通用后台服务。
+
+生产依赖许可在网页 `/third-party-licenses.txt` 中提供。基础研究项目与独立实现记录仍见 [reference-projects.md](reference-projects.md)。

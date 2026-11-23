@@ -50,7 +50,7 @@ def _read_chat(args):
         return load_chat(args.chat, **labels)
     raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
     if len(raw) > MAX_INPUT_BYTES:
-        raise ValueError("聊天文本超过 24 MiB，请按日期拆分。")
+        raise ValueError("聊天文本超过 64 MiB，请按日期拆分。")
     return parse_chat(raw.decode("utf-8-sig"), **labels)
 
 

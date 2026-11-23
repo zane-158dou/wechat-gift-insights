@@ -52,6 +52,8 @@ def _safe_link(url) -> str | None:
 
 def _profile(lines: list[str], role: str, profile: dict) -> None:
     lines.extend([f"样本：{_inline(profile['message_count'])} 条消息。", "", "### 兴趣、愿望、已有物品与禁忌", ""])
+    if profile.get("limits", {}).get("note"):
+        lines.extend([_inline(profile["limits"]["note"]), ""])
     for item in profile["preferences"]:
         state = STATUS.get(item["status"])
         label = f"{KINDS[item['kind']]} {_inline(item['label'])}（{LEVELS.get(item['level'], '待确认')}）"

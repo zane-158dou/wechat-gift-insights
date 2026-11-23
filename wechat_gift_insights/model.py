@@ -5,7 +5,7 @@ pipeline and WechatVibe's evidence validation. See docs/reference-projects.md.
 The provider receives data only, never tools, catalogs or purchase authority.
 """
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import timedelta
 from http.client import HTTPException
@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from .analysis import CUES, PREFERENCES, Observation
 from .gifts import keyword
-from .importer import Message, ROLES, anonymize
+from .importer import MAX_MESSAGES, Message, ROLES, anonymize
 from .persona import FORBIDDEN, evidence_ledger, validate_synthesis
 
 
@@ -153,8 +153,8 @@ class ChatModel:
             raise ValueError("模型地址须指向 /chat/completions。")
         if not _loopback(host) and (not self.allow_remote or url.scheme != "https"):
             raise ValueError("远程模型须使用 HTTPS，并显式传入 --allow-remote。")
-        if not self.name.strip() or len(self.name) > 120 or not 1 <= self.max_messages <= 20_000:
-            raise ValueError("请指定有效模型名称，模型处理条数须为 1 至 20000。")
+        if not self.name.strip() or len(self.name) > 120 or not 1 <= self.max_messages <= MAX_MESSAGES:
+            raise ValueError("请指定有效模型名称，模型处理条数须为 1 至 60000。")
         if not 1 <= self.timeout_seconds <= 120:
             raise ValueError("模型超时须为 1 至 120 秒。")
         if not 1 <= self.max_batches <= 128 or not 1000 <= self.max_chars_per_batch <= 24_000:
@@ -189,12 +189,15 @@ class ChatModel:
         output = []
         lengths = {m.id: len(anonymize(m.text)) for m in messages}
         total_chars = sum(lengths.values())
-        all_batches = list(_batches(messages[-self.max_messages:], self.max_chars_per_batch))
-        batches = all_batches[-self.max_batches:]
+        batches = deque(maxlen=self.max_batches)
+        available = 0
+        for batch in _batches(messages[-self.max_messages:], self.max_chars_per_batch):
+            available += 1
+            batches.append(batch)
         attempted, sent, processed = Counter(), Counter(), Counter()
         stats = {
             "mode": "model-assisted", "messages_total": len(messages), "chars_total": total_chars,
-            "batches_available_within_message_limit": len(all_batches), "batches_attempted": 0,
+            "batches_available_within_message_limit": available, "batches_attempted": 0,
             "batches_succeeded": 0, "failed_batches": 0, "rejected_observations": 0,
             "max_messages": self.max_messages, "max_batches": self.max_batches,
             "max_chars_per_batch": self.max_chars_per_batch,

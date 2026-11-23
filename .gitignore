@@ -10,4 +10,8 @@ __pycache__/
 /data/
 /reports/
 /private/
+node_modules/
+hosted/dist/
+hosted/.env
+*.tar.gz
 
