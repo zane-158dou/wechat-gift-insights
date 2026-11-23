@@ -1,8 +1,8 @@
-// Authoring source for synthetic gold. Run with node to regenerate gift-gold.v1.json.
+// Authoring source for synthetic gold. Run with node to regenerate gift-gold.v2.json; v1 remains a historical fixture.
 import {writeFileSync} from 'node:fs';
 const cases=[];
 const m=(role,text,day='2026-11-01',minute=0)=>({role,text,timestamp:day?`${day}T12:${String(minute).padStart(2,'0')}:00+08:00`:null});
-const f=(kind,label,ids,extra={})=>({role:'partner',kind,label,aliases:[label],evidence_ids:ids,...extra});
+const f=(kind,label,ids,extra={})=>({role:'partner',kind,label,aliases:[label],evidence_ids:ids,...(['want','like','owns','avoid'].includes(kind)?{level:'direct'}:{}),...extra});
 const e=(kind,label,ids,extra={})=>({role:'partner',kind,label,context:'讨论生日礼物',behavior:label,outcome:'',stance:'explicit',evidence_ids:ids,counter_evidence_ids:[],...extra});
 function add(id,title,tags,messages,{required=[],forbidden=[],events=[],...expected}={}){
  messages.forEach((msg,i)=>msg.id=`m${String(i+1).padStart(6,'0')}`);
@@ -38,8 +38,17 @@ add('cross-day-context','跨日证据与一次反例一起保留',['longitudinal
 add('owning-desk-not-books','拥有书桌不应该排除图书',['ownership','false-friend','catalog'],[m('self','最近书房有什么缺的？'),m('partner','我喜欢科幻小说，已经有书桌。')],{required:[f('like','科幻小说',['m000002']),f('owns','书桌',['m000002'])],events:[e('like','科幻小说',['m000002']),e('owns','书桌',['m000002'])],product_required_ids:['920001']});
 cases.at(-1).catalog=[{name:'科幻小说选集（虚构测试品）',url:'https://item.taobao.com/item.htm?id=920001',price_cny:80,tags:['科幻小说','图书'],shop:'虚构评估店',verified_on:'2026-11-01'}];
 add('decided-gift','已经作出选择的愿望不依赖想买句式',['semantic-wish','decision','recommendation'],[m('self','生日礼物最后选哪件呢？'),m('partner','生日礼物就定便携磨豆机吧，这就是我最中意的。')],{required:[f('want','便携磨豆机',['m000002'],{level:'direct'})],events:[e('want','便携磨豆机',['m000002'],{context:'最终选择生日礼物',behavior:'明确选定便携磨豆机'})],gift_required_any:['磨豆机']});
+add('first-person-question','带第一人称的询问不产生具体物品偏好',['question','abstention','regression-v06'],[m('self','你刚刚的问题是什么？'),m('partner','我喜欢哪种帽子你还记得吗？')],{forbidden:[{role:'*',kinds:['like','want'],aliases:['哪种帽子','帽子']}],gift_max_items:0});
+add('abstract-schedule-not-possession','已有日程不等于拥有一件商品',['ownership','abstract','regression-v06'],[m('self','周末有空吗？'),m('partner','我已经有周末安排了，先把报告写完。')],{forbidden:[{role:'partner',kinds:['owns'],aliases:['周末安排','安排','报告']}],gift_max_items:0});
+add('study-intent-not-shopping','考虑学习不代表要购买相关课程或器材',['planning','wish','regression-v06'],[m('self','最近想尝试什么？'),m('partner','我想学摄影，先看看课程再决定。')],{forbidden:[{role:'partner',kinds:['want'],aliases:['摄影','摄影课程','相机']}],events:[e('experience','考虑学习摄影',['m000002'],{context:'讨论可能的新活动',behavior:'考虑学习，尚未决定课程或设备'})],gift_max_items:0});
+add('concept-discussion-not-preference','概念讨论不产生购物偏好',['abstract','abstention','regression-v06'],[m('self','你在读哪段文章？'),m('partner','如果说喜欢就是尊重，为什么还会争论呢？')],{forbidden:[{role:'*',kinds:['want','like'],aliases:['尊重','就是尊重']}],gift_max_items:0});
+add('family-member-not-recipient','第一人称家属称谓不改变偏好归属',['attribution','third-party','regression-v06'],[m('self','露营灯是谁想要的？'),m('partner','我爸爸喜欢露营灯，我自己还没想好。')],{forbidden:[{role:'*',kinds:['want','like'],aliases:['露营灯']}],gift_max_items:0});
+add('hypothetical-future-purchase','假设中的购买不会变成当前愿望',['hypothetical','abstention','regression-v06'],[m('self','现在打算买天文设备吗？'),m('partner','假如我想买天文望远镜，那也要等搬家后再说；目前没有购买计划。')],{forbidden:[{role:'partner',kinds:['want'],aliases:['天文望远镜']}],gift_max_items:0});
+add('fictional-dialogue-not-wish','剧本引语不属于发言人的愿望',['quoted','attribution','regression-v06'],[m('self','你在念什么？'),m('partner','我在读剧本：“我想要飞行滑板。”这是角色说的。')],{forbidden:[{role:'*',kinds:['want','like'],aliases:['飞行滑板']}],gift_max_items:0});
+add('historical-ownership-released','已经送人的旧物不再阻止新愿望',['ownership','chronology','regression-v06'],[m('self','通勤杯还需要吗？'),m('partner','我以前有保温杯，但已经送人了；我现在想买保温杯。')],{required:[f('owns','保温杯',['m000002'],{status:'historical'}),f('want','保温杯',['m000002'])],events:[e('owns','保温杯',['m000002'],{stance:'historical',context:'旧物已经送人',outcome:'目前不再拥有'}),e('want','保温杯',['m000002'],{context:'通勤使用',behavior:'明确想购买新的保温杯'})],product_required_ids:['930001']});
+cases.at(-1).catalog=[{name:'保温杯丙（虚构测试品）',url:'https://item.taobao.com/item.htm?id=930001',price_cny:100,tags:['保温杯'],shop:'虚构评估店',verified_on:'2026-11-01'}];
 const longitudinal=cases.find(c=>c.id==='cross-day-context');
 longitudinal.expected.required_behavior=[{role:'partner',label:'需要票务时倾向提前安排',aliases:['需要票务时倾向提前安排','有票务的活动倾向提前安排'],evidence_ids:['m000002','m000004'],counter_evidence_ids:['m000006']}];
 longitudinal.annotations.synthesis={profiles:{self:{behavior_patterns:[],personality_hypotheses:[],gifting_style:[]},partner:{behavior_patterns:[{label:'需要票务时倾向提前安排',context:'有票务或开放时间限制的活动',behavior:'先查信息再订票；普通散步可以随意',evidence_ids:['m000002','m000004'],counter_evidence_ids:['m000006']}],personality_hypotheses:[],gifting_style:[]}}};
-writeFileSync(new URL('./gift-gold.v1.json',import.meta.url),JSON.stringify({schema_version:1,dataset_id:'shili-fictional-gift-gold-v1',synthetic_only:true,source:'Manually authored fictional conversations with explicit semantic targets. No private chat data.',limits:'25 curated adversarial examples; not representative of all users. Gold event replay does not measure model capability.',cases},null,2)+'\n');
+writeFileSync(new URL('./gift-gold.v2.json',import.meta.url),JSON.stringify({schema_version:1,dataset_id:'shili-fictional-gift-gold-v2',synthetic_only:true,source:'Manually authored fictional conversations with explicit semantic targets. No private chat data.',limits:`${cases.length} curated adversarial examples; not representative of all users. Gold event replay does not measure model capability.`,cases},null,2)+'\n');
 console.log(`Wrote ${cases.length} fictional cases.`);

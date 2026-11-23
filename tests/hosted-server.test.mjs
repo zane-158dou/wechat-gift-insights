@@ -11,7 +11,7 @@ const response=()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',m
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
   assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
-  assert.equal(body.version,'0.6.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
+  assert.equal(body.version,'0.6.1');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
 test('public cloud default cannot consume owner key anonymously',async()=>{
@@ -147,4 +147,46 @@ test('upstream connection failure and deadline exceeded produce separate safe er
   const timed=createApp({upstreamTimeoutMs:15,fetchImpl:async(url,init)=>new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}))});
   const r2=await timed.fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
   assert.equal((await r2.json()).code,'MODEL_TASK_TIMEOUT');
+});
+
+test('malformed upstream envelopes produce recoverable model errors without exposing vendor text',async()=>{
+  const cases=[
+    ()=>new Response('<html>synthetic private upstream trace</html>',{headers:{'content-type':'text/html'}}),
+    ()=>new Response('{synthetic private upstream trace',{headers:{'content-type':'application/json'}}),
+    ()=>new Response(new Uint8Array([0xff,0xfe]),{headers:{'content-type':'application/json'}}),
+    ()=>new Response('x'.repeat(129*1024),{headers:{'content-type':'application/json'}}),
+  ];
+  for(const makeResponse of cases){
+    const app=createApp({fetchImpl:async()=>makeResponse()});
+    const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));
+    const body=await res.json();
+    assert.equal(res.status,502);assert.equal(body.code,'MODEL_OUTPUT_INVALID');assert.equal(body.retryable,true);assert.equal(body.phase,'validating');
+    assert.ok(!JSON.stringify(body).includes('private upstream trace'));assert.equal(body.events,undefined);
+  }
+});
+
+test('incomplete synthesis and excessive legacy observations are rejected before successful delivery',async()=>{
+  const cases=[
+    ['/api/models/synthesize',{profiles:{}}],
+    ['/api/models/synthesize',{profiles:{self:{},partner:{}}}],
+    ['/api/models/synthesize',{profiles:{self:{behavior_patterns:[],personality_hypotheses:[],gifting_style:[]}}}],
+    ['/api/models/analyze-chunk',{observations:Array.from({length:41},()=>({}))}],
+  ];
+  for(const [path,parsed] of cases){
+    const app=createApp({fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify(parsed)}}]}),{headers:{'content-type':'application/json'}})});
+    const res=await app.fetch(request(path,payload)),body=await res.json();
+    assert.equal(res.status,502);assert.equal(body.code,'MODEL_OUTPUT_INVALID');assert.equal(body.retryable,true);assert.equal(body.phase,'validating');
+    assert.equal(body.profiles,undefined);assert.equal(body.observations,undefined);
+  }
+});
+
+test('empty but complete synthesis is a valid abstention and cancelled requests do not look like output failures',async()=>{
+  const profile={behavior_patterns:[],personality_hypotheses:[],gifting_style:[]},profiles={self:profile,partner:profile};
+  const valid=createApp({fetchImpl:async()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:JSON.stringify({profiles})}}]}),{headers:{'content-type':'application/json'}})});
+  assert.equal((await valid.fetch(request('/api/models/synthesize',payload))).status,200);
+  const controller=new AbortController();let cancelled=false;
+  const app=createApp({fetchImpl:async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{'));queueMicrotask(()=>controller.abort());},cancel(){cancelled=true;}}),{headers:{'content-type':'application/json'}})});
+  const original=request('/api/models/analyze-chunk',payload),req=new Request(original,{signal:controller.signal});
+  const res=await app.fetch(req),body=await res.json();
+  assert.equal(cancelled,true);assert.equal(body.code,'MODEL_CANCELLED');assert.equal(body.retryable,false);
 });

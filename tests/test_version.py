@@ -19,8 +19,13 @@ class VersionConsistencyTests(unittest.TestCase):
         hosted = json.loads((ROOT / "hosted" / "package.json").read_text(encoding="utf-8"))["version"]
         server = re.search(r"APP_VERSION\s*=\s*'([^']+)'",
                            (ROOT / "hosted" / "server.mjs").read_text(encoding="utf-8"))[1]
+        lock = json.loads((ROOT / "hosted" / "package-lock.json").read_text(encoding="utf-8"))
+        footer = re.search(r'class="release-version">v([^<]+)</small>',
+                           (ROOT / "hosted" / "public" / "index.html").read_text(encoding="utf-8"))[1]
         versions = {"pyproject.toml": pyproject, "__init__.py": __version__,
-                    "hosted/package.json": hosted, "hosted/server.mjs": server}
+                    "hosted/package.json": hosted, "hosted/server.mjs": server,
+                    "package-lock.json": lock["version"], "package-lock.json root": lock["packages"][""]["version"],
+                    "public/index.html footer": footer}
         self.assertEqual(len(set(versions.values())), 1, f"版本号不一致：{versions}")
 
     def test_current_version_is_in_changelog(self):

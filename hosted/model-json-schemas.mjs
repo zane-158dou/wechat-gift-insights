@@ -25,3 +25,16 @@ export function schemaForTask(task){
   if(!Object.hasOwn(schemas,task))throw new Error('Unsupported model task.');
   return schemas[task];
 }
+
+// Transport validation is deliberately separate from evidence validation in core.
+// Empty arrays are a valid abstention; missing dimensions and silent list truncation
+// are not a successful task. Browser grammar fallback and cloud JSON mode use this.
+export function hasModelResultShape(task,result){
+  const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+  if(!record(result))return false;
+  if(task==='preflight')return result.kind==='want'&&result.label==='杯子';
+  if(task==='events')return Array.isArray(result.events)&&result.events.length<=12;
+  if(task==='extract')return Array.isArray(result.observations)&&result.observations.length<=40;
+  if(task==='synthesis')return record(result.profiles)&&['self','partner'].every(role=>record(result.profiles[role])&&['behavior_patterns','personality_hypotheses','gifting_style'].every(field=>Array.isArray(result.profiles[role][field])&&result.profiles[role][field].length<=8));
+  return false;
+}

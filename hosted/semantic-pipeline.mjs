@@ -127,14 +127,16 @@ export function splitSemanticBatch(plan,conversation,batchId){
 
 function safeText(value,max,redact,{empty=false}={}){return typeof value==='string'&&(empty||value.trim().length>=2)&&value.length<=max&&!/[<>\[\]\r\n]/u.test(value)&&redact(value)===value.trim()&&!FORBIDDEN.test(value)?value.trim():null;}
 function explicitlyAsserted(event,quote,source){
-  if(event.stance!=='explicit'||!FACT_KINDS.includes(event.kind)||!key(quote).includes(key(event.label)))return false;
-  const quoteAt=source.text.indexOf(quote),before=source.text.slice(0,quoteAt),after=source.text.slice(quoteAt+quote.length),sentence=before.slice(Math.max(before.lastIndexOf('。'),before.lastIndexOf('！'),before.lastIndexOf('？'),before.lastIndexOf('\n'))+1)+quote+after.split(/[。！？\n]/u,1)[0]+(after.match(/^[^。！？\n]*[？?]/u)?'？':'');
-  if(/[?？]|如果|假如|要是|开玩笑|逗你|反话|他(?:说|想|喜欢)|她(?:说|想|喜欢)|朋友(?:说|想|喜欢)|妈妈(?:说|想|喜欢)|爸爸(?:说|想|喜欢)|你(?:想|喜欢|需要)|你觉得|你说|不确定|并不|不是不|不代表|未必|并非/u.test(sentence))return false;
+  if(!['explicit','historical'].includes(event.stance)||!FACT_KINDS.includes(event.kind)&&event.kind!=='style'||FACT_KINDS.includes(event.kind)&&!key(quote).includes(key(event.label)))return false;
+  const quoteAt=source.text.indexOf(quote),before=source.text.slice(0,quoteAt),after=source.text.slice(quoteAt+quote.length),sentence=before.slice(Math.max(...['。','！','？','!','?','\n'].map(c=>before.lastIndexOf(c)))+1)+quote+(/[。！？!?\n]$/u.test(quote)?'':after.split(/[。！？!?\n]/u,1)[0]+(after.match(/^[^。！？!?\n]*[？?]/u)?'？':''));
+  const scope=event.kind==='like'?sentence.replace(/(?:不是|并非)不(?:喜欢|爱)/gu,'喜欢'):sentence;
+  if(/[?？]|如果|假如|要是|开玩笑|逗你|反话|(?:他|她|朋友|妈妈|爸爸|姐姐|哥哥|弟弟|妹妹|同学|同事)(?:说|不?想|不?喜欢|需要)|你(?:想|喜欢|需要)|你觉得|你说|不确定|并不|不是不|不代表|未必|并非/u.test(scope))return false;
   // A verbatim substring inside a quotation is not the speaker's own assertion.
   let masked=source.text;for(const [open,close] of [['“','”'],['「','」'],['『','』'],['"','"']]){let start=masked.indexOf(open);while(start>=0){const end=masked.indexOf(close,start+1);if(end<0)break;masked=masked.slice(0,start)+' '.repeat(end-start+1)+masked.slice(end+1);start=masked.indexOf(open,start+1);}}
   if(!masked.includes(quote))return false;
-  const target=quote.split(/[，,。；;！!？?\n]/u).filter(clause=>key(clause).includes(key(event.label))).join('；')||quote;
-  if(event.kind==='want'&&/不想|不要|不需要|不缺|不是.{0,8}想要/u.test(target)||event.kind==='like'&&/不喜欢|不爱|讨厌/u.test(target)||event.kind==='owns'&&/没有|没买|还没|不再有|丢了|坏了|送人/u.test(target))return false;
+  const rawTarget=quote.split(/[，,。；;！!？?\n]/u).filter(clause=>key(clause).includes(key(event.label))).join('；')||quote,target=event.kind==='like'?rawTarget.replace(/(?:不是|并非)不(?:喜欢|爱)/gu,'喜欢'):rawTarget;
+  if(event.kind==='want'&&/不想|不要|不需要|不缺|不是.{0,8}想要/u.test(target)||event.kind==='like'&&/不喜欢|不爱|讨厌/u.test(target)||event.kind==='owns'&&event.stance!=='historical'&&/没有|没买|还没|不再有|丢了|坏了|送人/u.test(target))return false;
+  if(event.stance==='historical'&&!/以前|之前|原来|从前|曾经|当时|那时/u.test(quote))return false;
   // The semantic classifier is the LLM, not a second whitelist of verbs.
   // This promotion only verifies a literal target in the speaker's own unambiguous
   // assertion. It is not a proof that the model chose the right event kind.
@@ -159,10 +161,15 @@ export function validateEvents(events,fragments,conversation,batch,{redact=v=>v}
     if([label,context,behavior,outcome].some(v=>v===null)||!evidence||!counter||evidence.some(e=>counter.some(c=>c.message_id===e.message_id&&c.quote===e.quote))||!evidence.some(e=>sent.get(e.message_id).some(f=>!f.context_only&&f.text.includes(e.quote)))){rejected++;continue;}
     const identity=entry.role+':'+entry.kind+':'+key(label)+':'+evidence.map(e=>e.message_id).sort().join(',');if(seen.has(identity)){rejected++;continue;}seen.add(identity);
     const event={id:'event_'+hash(identity),session_id:batch.session_id,role:entry.role,kind:entry.kind,label,context,behavior,outcome,stance:entry.stance,evidence,counter_evidence:counter,source:'model-event',level:'inferred',timestamp:evidence.map(e=>e.timestamp).filter(Boolean).sort().at(-1)||null,verification:'原话、发言人和来源已核对；情境解释仍是模型判断'};
-    const explicit=evidence.filter(e=>explicitlyAsserted(event,e.quote,actual.get(e.message_id)));
-    if(explicit.length&&entry.stance==='explicit')event.level='direct';
+    // A style quote may contain a withdrawn joke followed by a separate real
+    // choice. Keep the original evidence, but only the individually verified
+    // sentences can inform delivery advice; quoted/third-party clauses cannot
+    // borrow the credibility of a neighbouring first-person sentence.
+    const explicit=entry.kind==='style'?evidence.flatMap(e=>(e.quote.match(/[^。！？!?\n]+[。！？!?\n]?/gu)||[]).map(quote=>({...e,quote:quote.trim()})).filter(q=>q.quote.length>=2&&explicitlyAsserted(event,q.quote,actual.get(q.message_id)))):evidence.filter(e=>explicitlyAsserted(event,e.quote,actual.get(e.message_id)));
+    event.asserted_evidence=explicit;
+    if(explicit.length)event.level='direct';
     accepted.push(event);
-    if(FACT_KINDS.includes(event.kind))for(const e of evidence)observations.push({message_id:e.message_id,kind:event.kind,label:event.label,quote:e.quote,level:event.level,historical:entry.stance==='historical',source:'model-event',event_id:event.id,session_id:batch.session_id});
+    if(FACT_KINDS.includes(event.kind))for(const e of evidence)observations.push({message_id:e.message_id,kind:event.kind,label:event.label,quote:e.quote,level:explicit.includes(e)?'direct':'inferred',historical:entry.stance==='historical',source:'model-event',event_id:event.id,session_id:batch.session_id});
   }
   return {events:accepted,observations,accepted:accepted.length,rejected};
 }

@@ -4,7 +4,7 @@
 
 ## 数据与判定标准
 
-`eval/fixtures/gift-gold.v1.json` 包含 25 段人工编写的虚构双人聊天，没有真实用户聊天。每段都附有人物归属、时间、应识别与禁止识别的事实、应保留的反证、送礼方式、允许和禁止的推荐。目录中的商品和商品编号也是虚构测试数据，不应点击或用作真实商品推荐。
+`eval/fixtures/gift-gold.v2.json` 包含 33 段人工编写的虚构双人聊天，没有真实用户聊天。v1 的 25 例和 v0.5 的历史结果继续保留，v2 新增第一人称询问、抽象日程、求学计划、概念讨论、家属偏好、假设购买、剧本引语、已送出的旧物等 8 个边界案例。每段都附有人物归属、时间、应识别与禁止识别的事实、应保留的反证、送礼方式、允许和禁止的推荐。目录中的商品和商品编号也是虚构测试数据，不应点击或用作真实商品推荐。
 
 | 维度 | 例子 | 通过条件 |
 | --- | --- | --- |
@@ -23,11 +23,18 @@
 
 评分器 `eval/scorer.mjs` 独立于产品代码，不调用产品的关键词分类函数。它按人工标注的语义名称及白名单同义表达匹配，再核验消息编号、发言人和连续原话；事实正确与引文正确分别计分。引文存在并不证明人物归属和解释正确。
 
-主要输出为四类偏好（愿望、兴趣、已有物品、禁忌）的精确率和召回率，以及单独的送法召回、反证保留、人物归属、不确定性、推荐排除和预算检查。没有任何预测时精确率为 `null`，不会给空报告一个“100% 准确”的分数。每个场景都列出失败检查，而不是把所有检查揉成一个漂亮的总分。
+评分输出采用 `schema_version: 2`，明确分开两个层次：
+
+- `candidate_label_precision / candidate_label_recall` 只检查人物、类别和名称是否命中金标准，包含待确认推测，不能当作已经识别出事实的成绩。
+- `fact_precision / fact_recall` 只计 `direct` 或 `user_confirmed`，且必须满足金标准要求的确定性等级。被正确降为 `inferred` 的规则候选不会冒充已核验事实；金标准本身要求推测的隐含需求单独进入 `inference_recall`。
+
+送法召回、反证保留、人物归属、时间状态、不确定性、推荐排除和预算分别检查。原话存在不等于解释正确，事实名称与等级正确也不能代替引文和时间检查。没有已核验事实时 `fact_precision` 为 `null`，不会给空报告或一组规则候选一个“100% 事实准确”的分数。每个场景列出具体失败检查，不把所有检查揉成一个总分。v2 改了评分口径，不能把它与 v0.5 的旧指标直接作准确率升降对比。
 
 ## 与网站使用相同的任务预算
 
-默认 `--profile browser` 使用每段 1,800 字符、8 条消息，事件输出上限 512 tokens；双方画像分别归纳，每方输入 2,600 字符、输出上限 512 tokens。`--profile cloud` 使用每段 5,000 字符、24 条消息，事件输出 1,400 tokens；每方归纳输入 16,000 字符、输出 1,800 tokens。每段参考事件最多 4 项，允许不足，不强迫凑满。
+默认 `--profile browser` 使用每段 1,800 字符、8 条消息，事件输出上限 768 tokens；双方画像分别归纳，每方输入 2,600 字符、输出上限 768 tokens。`--profile cloud` 使用每段 5,000 字符、24 条消息，事件输出 1,400 tokens；每方归纳输入 16,000 字符、输出 1,800 tokens。每段参考事件最多 4 项，允许不足，不强迫凑满。
+
+默认 `--selection priority` 对齐网站的快速分析，最多选择 12 个片段；`--selection all` 使用完整计划，上限 131,072 个片段。结果记录 `selection`、`max_batches` 和任务预算，不能把快速抽样报告写成全文语义覆盖。33 个短样本不构成 2 万条真实聊天的模型吞吐测试。
 
 回放不会把仅用于上下文的 `context_only` 消息重复当作本批主证据，也不会把不在当前片段的反证偷偷送进模型；跨片段反证必须由正式归纳链路恢复。测试会检查实际分段的输入长度和主消息数量。
 
@@ -46,7 +53,7 @@ node eval/run.mjs --mode rules --out /tmp/shili-rules.json
 ### 2. 人工金标准事件回放
 
 ```bash
-node eval/run.mjs --mode gold-replay --profile browser --strict --out /tmp/shili-gold-replay.json
+node eval/run.mjs --mode gold-replay --profile browser --selection priority --strict --out /tmp/shili-gold-replay.json
 ```
 
 把人工标注的事件送入正式的 `events-v2` 分段、事件核验、画像归纳和推荐链路。跨日行为用例还会经过正式的 `prepare-synthesis` / `apply-synthesis`。这个模式能够证明“如果模型提取了正确事实，产品是否保留、展示并正确使用它们”，**不能证明模型真的会提取正确事实**。
@@ -63,7 +70,7 @@ node eval/run.mjs --mode gold-replay --profile browser --strict --out /tmp/shili
 node eval/run.mjs --mode model --profile cloud --allow-network --strict --out /tmp/shili-model-eval.json
 ```
 
-不加 `--allow-network`、没有凭证或缺少模型名都会明确报错。真实运行会保留逐批事件输出、核验接受和拒绝数量、归纳结果、最终报告与推荐，便于人工复核；调用失败也记为失败案例，不会悄悄换成规则模式。只有 `finish_reason: stop` 才算完成；输出被截断、被中止或缺少结束状态，即使 JSON 恰好能解析也算失败。
+不加 `--allow-network`、没有凭证或缺少模型名都会明确报错。真实运行会保留逐批事件输出、核验接受和拒绝数量、归纳结果、最终报告与推荐，便于人工复核；调用失败也记为失败案例，不会悄悄换成规则模式。只有 `finish_reason: stop` 且没有拒答才算完成；输出被截断、被中止、拒答或缺少结束状态，即使 JSON 恰好能解析也算失败。评测使用与本仓库网站一致的模型请求选项：官方 DeepSeek 接口禁用 thinking，其余接口 temperature 为 0.1。
 
 评测客户端拒绝 HTTP 重定向，整个请求及响应体共用 90 秒截止时间；响应体按流读取，超过 256,000 字节立即取消并释放读取器。上游错误正文和未经识别的结束状态不会原样写入日志。
 
@@ -71,8 +78,9 @@ node eval/run.mjs --mode model --profile cloud --allow-network --strict --out /t
 
 ```json
 {
-  "dataset_id": "shili-fictional-gift-gold-v1",
+  "dataset_id": "shili-fictional-gift-gold-v2",
   "profile": "browser",
+  "selection": "priority",
   "predictions": [
     {"case_id": "coffee-portable", "events": []}
   ]
@@ -93,12 +101,33 @@ node --test tests/hosted-quality-eval.test.mjs
 
 回归测试包含“错误答案对照”：伪造原话、发言人错配、将隐含需求升格为事实、漏掉旧反证、把聊天指令当人物愿望、同一天的两条消息冒充长期人格，都会被评分器抓到。它们用来验证评分器确实能辨认错误。
 
-修改金标准前先编辑 `eval/fixtures/build-gold.mjs`，运行该文件生成 JSON。新增同义表达应经人工确认；不要只因为程序输出不匹配就放宽标准。真实模型评测应记录模型名称、日期和原始输出，模型或提示词调整后重新运行。
+另外，测试通过真实 `AnalysisSession` 运行完整确认流程：规则候选未确认时不出推荐；回答愿望、已有物品和禁忌后生成合适商品；预算从 150 元降到 100 元时剔除 120 元商品；否认愿望后撤销其推荐依据。商品和价格均为虚构测试值。这验证用户的回答确实影响产品行为，不是只检查界面上出现了“已确认”。
 
-## 本轮可验证的范围
+修改金标准前先编辑 `eval/fixtures/build-gold.mjs`，运行该文件生成 v2 JSON；保留 v1 和旧结果作为历史基线。新增同义表达应经人工确认；不要只因为程序输出不匹配就放宽标准。真实模型评测应记录模型名称、日期和原始输出，模型或提示词调整后重新运行。
 
-本轮规则模式运行中，25 例中 16 例全部通过；四类偏好召回 17 / 22，三个送法语义目标和跨日情境归纳未命中。这些是这 25 例的可复现结果，说明只做规则预览不足以满足人物分析需求。
+## v0.6.1 验证记录
 
-人工事件回放按网站的浏览器任务预算运行，25 / 25 场景通过，送法 3 / 3、反证保留 3 / 3、推荐候选检查 5 / 5 通过。原始运行摘要见 `eval/results/rules-v05.json` 和 `eval/results/gold-replay-browser-v05.json`。这是正确事件进入产品链路后的结果，不代表模型生成这些事件的成功率。实际免费模型需要可用的 WebGPU 和模型文件；云端模型需要运营者或用户的真实凭证。本轮没有配置 `WGI_EVAL_*` 凭证，因此不能把回放通过率写成免费 LLM 准确率。
+以下命令在 v0.6.1 代码上完成。结果文件记录应用版本、评测时间、数据集、选择策略和输入输出预算，便于复核。
 
-25 例主要是有意挑选的易错边界，不代表全部微信聊天分布，也不是心理测量标准。这里的“长期倾向”是有适用范围、可反驳的聊天观察；它不提供 MBTI、依恋类型、关系打分或医学诊断。
+| 检查 | 结果 | 能说明什么 |
+| --- | --- | --- |
+| 质量回归测试 | 20 / 20 通过 | 错误评分对照、确认/否认、预算变化、模型拒答与输出结构等逻辑按断言运行 |
+| 金标准回放，浏览器预算、快速选择 | 33 / 33 场景通过 | 正确事件输入后，证据与推荐链路按金标准处理 |
+| 金标准回放，浏览器预算、完整选择 | 33 / 33 场景通过 | 相同短样本通过完整分段入口；不代表海量聊天的真实模型速度 |
+| 规则基线 | 13 / 33 场景全部通过；名称召回 15 / 24 | 规则可以提供部分待确认线索，仍缺乏语义理解 |
+| 规则事实与推荐门槛 | 已核验事实 0 / 22；推荐召回 0 / 6 | 未确认规则结果没有被当作事实，也没有靠这些结果强行给出推荐 |
+
+金标准回放的 31 / 31 条去重引文通过人物及连续原话检查，22 / 22 个明确事实、2 / 2 个推测目标、3 / 3 个送法、3 / 3 个反证保留和 6 / 6 个推荐召回检查通过。这里的输入是人工参考答案，**不是实际模型输出**。
+
+原始结果为 `eval/results/rules-v061.json`、`eval/results/gold-replay-browser-v061.json` 和 `eval/results/gold-replay-browser-full-v061.json`。规则基线的 20 个失败场景仍完整保留，不隐藏或删减。历史文件 `rules-v05.json`、`gold-replay-browser-v05.json` 保留原有 25 例和旧评分口径，不代表当前规则确认门槛下的结果。
+
+```bash
+node --test tests/hosted-quality-eval.test.mjs
+node eval/run.mjs --mode gold-replay --profile browser --selection priority --strict --out eval/results/gold-replay-browser-v061.json
+node eval/run.mjs --mode gold-replay --profile browser --selection all --strict --out eval/results/gold-replay-browser-full-v061.json
+node eval/run.mjs --mode rules --out eval/results/rules-v061.json
+```
+
+真实模型需要可用的 WebGPU 和模型文件，或者运营者/用户的真实云端凭证。本轮没有使用真实模型凭证，因此人工事件回放的通过率不能写成免费 LLM 的准确率，远端接口模拟测试也不能证明浏览器下载或 GPU 推理成功。
+
+33 例主要是有意挑选的易错边界，不代表全部微信聊天分布，也不是心理测量标准。这里的“长期倾向”是有适用范围、可反驳的聊天观察；它不提供 MBTI、依恋类型、关系打分或医学诊断。

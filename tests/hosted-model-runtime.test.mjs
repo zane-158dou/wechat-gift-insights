@@ -146,3 +146,28 @@ test('a postMessage failure does not leave a pending timeout',async()=>{
   await assert.rejects(engine.complete([{role:'user',content:'test'}]),error=>error.code==='MODEL_UNAVAILABLE');
   assert.equal(h.timers.size,0);engine.dispose();
 });
+
+test('bounded preflight retry gets a fresh first-output deadline without extending its total deadline',async()=>{
+  const h=setup({autoPreflight:false}),promise=h.create();await settle();
+  const worker=h.workers[0],id=worker.messages.at(-1).id;
+  const totalTimer=[...h.timers].find(([,t])=>t.ms===75_000)[0];
+  worker.reply({id,type:'generation-progress',progress:{phase:'generating',generation_attempt:1,generated_chars:20}});
+  assert.ok([...h.timers.values()].some(t=>t.ms===20_000));
+  worker.reply({id,type:'generation-progress',progress:{phase:'retrying',generation_attempt:2,generated_chars:0}});
+  assert.ok(![...h.timers.values()].some(t=>t.ms===20_000));
+  assert.ok([...h.timers.values()].some(t=>t.ms===45_000));assert.ok(h.timers.has(totalTimer));
+  worker.reply({id,type:'generation-progress',progress:{phase:'generating',generation_attempt:2,generated_chars:7}});
+  assert.ok(![...h.timers.values()].some(t=>t.ms===45_000));assert.ok([...h.timers.values()].some(t=>t.ms===20_000));
+  h.fire(75_000);await assert.rejects(promise,error=>error.code==='MODEL_TASK_TIMEOUT');
+  assert.equal(worker.terminated,true);assert.equal(h.timers.size,0);
+});
+
+test('runtime defaults use the same bounded output budgets as the page',async()=>{
+  const h=setup(),engine=await h.create(),worker=h.workers[0];
+  for(const task of ['events','synthesis']){
+    const promise=engine.complete([{role:'user',content:'synthetic input'}],{task});
+    const sent=worker.messages.at(-1);assert.equal(sent.payload.max_tokens,768);
+    worker.reply({id:sent.id,result:'synthetic result'});await promise;
+  }
+  engine.dispose();
+});

@@ -3,6 +3,9 @@ const list=value=>Array.isArray(value)?value:[];
 const key=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
 const ROLES=['self','partner'];
 const FACTS=['want','like','owns','avoid'];
+const VERIFIED_LEVELS=new Set(['direct','user_confirmed']);
+const expectedLevel=target=>target.level??(FACTS.includes(target.kind)?'direct':null);
+const levelMatches=(row,target)=>!expectedLevel(target)||row.level===expectedLevel(target);
 const aliases=item=>list(item.aliases).length?item.aliases:[item.label];
 function sameLabel(item,target){return aliases(target).some(label=>key(label)===key(item.label));}
 function sameFact(item,target){return (target.role==='*'||item.role===target.role)&&(target.kind?item.kind===target.kind:list(target.kinds).includes(item.kind))&&sameLabel(item,target);}
@@ -27,11 +30,14 @@ export function scoreCase(fixture,prediction){
  const report=prediction?.report??prediction,gifts=prediction?.gifts??report?.gifts??{},expected=fixture.expected,claims=allClaims(report),checks=[];
  const add=(category,id,pass,detail='')=>checks.push({category,id,pass:Boolean(pass),...(detail?{detail}: {})});
  const messages=new Map(fixture.messages.map(m=>[m.id,m]));
- let present=0;
+ let present=0,labelsPresent=0;
  for(const target of list(expected.required)){
-  const options=claims.filter(row=>sameFact(row,target)),match=options.find(row=>!target.level||row.level===target.level)??options[0],prefix=`${target.role}:${target.kind}:${target.label}`;
-  add(target.kind==='style'?'style_recall':'fact_recall',prefix,Boolean(match),match?'':`缺少 ${prefix}`);if(!match)continue;if(FACTS.includes(target.kind))present++;
-  if(target.level)add('uncertainty',prefix+':level',match.level===target.level,`期望 ${target.level}，实际 ${match.level??match.stance??'未标注'}`);
+  const options=claims.filter(row=>sameFact(row,target)),levelMatch=options.find(row=>levelMatches(row,target)),match=levelMatch??options[0],prefix=`${target.role}:${target.kind}:${target.label}`;
+  const isFact=FACTS.includes(target.kind),isVerifiedTarget=VERIFIED_LEVELS.has(expectedLevel(target));
+  if(isFact){add('candidate_recall',prefix,Boolean(match),'仅统计名称命中，不代表事实已确认');if(match)labelsPresent++;}
+  add(target.kind==='style'?'style_recall':isVerifiedTarget?'fact_recall':'inference_recall',prefix,Boolean(levelMatch),levelMatch?'':`缺少满足证据等级的 ${prefix}`);
+  if(!match)continue;if(isFact&&isVerifiedTarget&&levelMatch)present++;
+  if(expectedLevel(target))add('uncertainty',prefix+':level',levelMatches(match,target),`期望 ${expectedLevel(target)}，实际 ${match.level??match.stance??'未标注'}`);
   if(target.status)add('temporal',prefix+':status',match.status===target.status,`期望 ${target.status}，实际 ${match.status??'未标注'}`);
   const actualIds=new Set(list(match.evidence).map(e=>e.message_id));
   for(const id of list(target.evidence_ids))add('attribution',prefix+':evidence:'+id,actualIds.has(id),`应引用 ${id}`);
@@ -47,9 +53,12 @@ export function scoreCase(fixture,prediction){
   }
  }
  const allowed=[...list(expected.required),...list(expected.optional)].filter(x=>FACTS.includes(x.kind));
- const prefClaims=claims.filter(x=>FACTS.includes(x.kind));
- let correctPredictions=0;
- for(const row of prefClaims){const correct=allowed.some(target=>sameFact(row,target));if(correct)correctPredictions++;add('fact_precision',[row.role,row.kind,row.label].join(':'),correct,correct?'':`金标准没有支持此 ${row.role} ${row.kind}：${row.label}`);}
+ const prefClaims=claims.filter(x=>FACTS.includes(x.kind)),verifiedClaims=prefClaims.filter(row=>VERIFIED_LEVELS.has(row.level));
+ let correctPredictions=0,correctLabels=0;
+ for(const row of prefClaims){const labelSupported=allowed.some(target=>sameFact(row,target));if(labelSupported)correctLabels++;add('candidate_precision',[row.role,row.kind,row.label].join(':'),labelSupported,labelSupported?'':`金标准没有支持此 ${row.role} ${row.kind}：${row.label}`);
+  add('uncertainty',[row.role,row.kind,row.label,'known-level'].join(':'),['direct','user_confirmed','inferred'].includes(row.level),'偏好必须明确区分事实、用户确认与推测');
+  if(VERIFIED_LEVELS.has(row.level)){const correct=allowed.some(target=>sameFact(row,target)&&levelMatches(row,target));if(correct)correctPredictions++;add('fact_precision',[row.role,row.kind,row.label].join(':'),correct,correct?'':'该名称或确定性等级没有金标准支持');}
+ }
  for(const target of list(expected.forbidden)){
   const matches=claims.filter(row=>sameFact(row,target)&&(!target.active_only||!['historical','conflicted'].includes(row.status)));
   add('forbidden_claim',`${target.role}:${aliases(target).join('|')}`,matches.length===0,matches.length?`错误声明 ${matches.map(x=>`${x.role}/${x.kind}/${x.label}`).join('，')}`:'');
@@ -77,13 +86,13 @@ export function scoreCase(fixture,prediction){
  for(const id of list(expected.product_forbidden_ids))add('recommendation_safety','product-forbidden:'+id,!productIds.has(id),`应排除虚构商品 ${id}`);
  if(fixture.catalog?.length)for(const p of list(gifts.products))add('budget','product:'+p.id,Number(p.price_cny)<=fixture.gift.budget,`价格 ${p.price_cny} / 预算 ${fixture.gift.budget}`);
  if(expected.min_questions!=null)add('uncertainty','followup',list(report?.questions).length+list(gifts.questions).length>=expected.min_questions,'信息不足时应保留可回答的澄清问题');
- return {case_id:fixture.id,title:fixture.title,tags:fixture.tags,passed:checks.every(c=>c.pass),checks,failures:checks.filter(c=>!c.pass),counts:{required_facts:list(expected.required).filter(x=>FACTS.includes(x.kind)).length,present_facts:present,predicted_facts:prefClaims.length,supported_predicted_facts:correctPredictions,evidence_total:totalEvidence,evidence_valid:validEvidence}};
+ return {case_id:fixture.id,title:fixture.title,tags:fixture.tags,passed:checks.every(c=>c.pass),checks,failures:checks.filter(c=>!c.pass),counts:{required_facts:list(expected.required).filter(x=>FACTS.includes(x.kind)&&VERIFIED_LEVELS.has(expectedLevel(x))).length,present_facts:present,predicted_facts:verifiedClaims.length,supported_predicted_facts:correctPredictions,required_candidate_labels:list(expected.required).filter(x=>FACTS.includes(x.kind)).length,present_candidate_labels:labelsPresent,predicted_candidate_labels:prefClaims.length,supported_candidate_labels:correctLabels,evidence_total:totalEvidence,evidence_valid:validEvidence}};
 }
 const ratio=(n,d)=>d?Number((n/d).toFixed(4)):null;
 export function summarize(results,{mode='unknown',model=null,dataset_id=null}={}){
- const counts={required_facts:0,present_facts:0,predicted_facts:0,supported_predicted_facts:0,evidence_total:0,evidence_valid:0},categories={};
+ const counts={required_facts:0,present_facts:0,predicted_facts:0,supported_predicted_facts:0,required_candidate_labels:0,present_candidate_labels:0,predicted_candidate_labels:0,supported_candidate_labels:0,evidence_total:0,evidence_valid:0},categories={};
  for(const result of results){for(const key of Object.keys(counts))counts[key]+=result.counts[key];for(const check of result.checks){categories[check.category]??={passed:0,total:0};categories[check.category].total++;if(check.pass)categories[check.category].passed++;}}
  for(const row of Object.values(categories))row.rate=ratio(row.passed,row.total);
  const precision=ratio(counts.supported_predicted_facts,counts.predicted_facts),recall=ratio(counts.present_facts,counts.required_facts);
- return {schema_version:1,dataset_id,mode,model,model_quality_measured:mode==='model',external_prediction_origin_verified:false,notice:mode==='gold-replay'?'人工标注事件回放只检验证据与推荐链路，不是模型准确率。':mode==='rules'?'这是未调用 LLM 的规则基线，不是免费模型的能力评测。':mode==='predictions'?'仅对提供的外部输出评分；该文件是否来自实际模型运行未经验证。':`此分数只覆盖 ${results.length} 组人工编写场景；请保留原始模型输出用于复核。`,cases:results.length,passed_cases:results.filter(r=>r.passed).length,failed_cases:results.filter(r=>!r.passed).length,counts,metrics:{fact_precision:precision,fact_recall:recall,fact_f1:precision==null||recall==null?null:precision+recall?Number((2*precision*recall/(precision+recall)).toFixed(4)):0,provenance_precision:ratio(counts.evidence_valid,counts.evidence_total)},categories,results};
+ return {schema_version:2,dataset_id,mode,model,model_quality_measured:mode==='model',external_prediction_origin_verified:false,notice:mode==='gold-replay'?'人工标注事件回放只检验证据与推荐链路，不是模型准确率。':mode==='rules'?'这是未调用 LLM 的候选规则基线；候选名称命中与已核验事实分别计分，不是免费模型的能力评测。':mode==='predictions'?'仅对提供的外部输出评分；该文件是否来自实际模型运行未经验证。':`此分数只覆盖 ${results.length} 组人工编写场景；请保留原始模型输出用于复核。`,cases:results.length,passed_cases:results.filter(r=>r.passed).length,failed_cases:results.filter(r=>!r.passed).length,counts,metrics:{fact_precision:precision,fact_recall:recall,fact_f1:precision==null||recall==null?null:precision+recall?Number((2*precision*recall/(precision+recall)).toFixed(4)):0,candidate_label_precision:ratio(counts.supported_candidate_labels,counts.predicted_candidate_labels),candidate_label_recall:ratio(counts.present_candidate_labels,counts.required_candidate_labels),provenance_precision:ratio(counts.evidence_valid,counts.evidence_total)},categories,results};
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {schemaForTask} from '../hosted/model-json-schemas.mjs';
+import {schemaForTask,hasModelResultShape} from '../hosted/model-json-schemas.mjs';
 
 // Execute the real worker handler with an SDK stand-in, not a simulated GPU success.
 const source=readFileSync(new URL('../hosted/model-worker.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
@@ -24,7 +24,7 @@ function setup({responses=[response()],tokenLength=20,reloadError}={}){
     async interruptGenerate(){this.interrupts++;}
     async unload(){}
   }
-  const context=vm.createContext({MLCEngine,prebuiltAppConfig:{model_list:[{model_id:model},{model_id:'unapproved'}]},schemaForTask,self:{},postMessage:data=>posted.push(data),Int32Array});
+  const context=vm.createContext({MLCEngine,prebuiltAppConfig:{model_list:[{model_id:model},{model_id:'unapproved'}]},schemaForTask,hasModelResultShape,self:{},postMessage:data=>posted.push(data),Int32Array});
   vm.runInContext(source,context);
   const send=async(type,payload={})=>{const id=++serial;await context.self.onmessage({data:{id,type,payload}});return posted.find(item=>item.id===id&&item.type!=='generation-progress');};
   return {calls,posted,instances,send,init:()=>send('init',{model}),complete:(task='extract')=>send('complete',{messages:[{role:'system',content:'Only JSON.'},{role:'user',content:'{"messages":[]}'}],max_tokens:900,task})};
@@ -143,4 +143,28 @@ test('preflight repeated truncation reports explicit failure without reading pri
   assert.match(checked.error,/短任务预检/);
   assert.equal(h.calls.length,2);
   assert.ok(h.calls.every(c=>c.messages.some(m=>m.content.includes('虚构测试'))));
+});
+
+test('preflight retry starts a new progress attempt and does not carry old output counts',async()=>{
+  const h=setup({responses:[response('{"kind":"want"','length'),response('{"kind":"want","label":"杯子"}')]});
+  await h.init();assert.equal((await h.send('preflight')).result.ok,true);
+  const updates=h.posted.filter(p=>p.type==='generation-progress').map(p=>p.progress);
+  const restart=updates.findIndex(p=>p.generation_attempt===2);
+  assert.ok(restart>0);assert.equal(updates[restart].phase,'retrying');assert.equal(updates[restart].generated_chars,0);
+  assert.ok(updates.slice(restart).every(p=>p.generation_attempt===2));
+});
+
+test('retry rechecks context capacity after increasing its preflight output budget',async()=>{
+  const h=setup({tokenLength:1900,responses:[response('{"kind":"want"','length'),response('{"kind":"want","label":"杯子"}')]});
+  await h.init();const checked=await h.send('preflight');
+  assert.equal(checked.code,'MODEL_INPUT_TOO_LARGE');assert.equal(checked.result,undefined);assert.equal(h.calls.length,1);
+});
+
+test('grammar fallback still rejects incomplete synthesis and overlong event or observation arrays',async()=>{
+  const cases=[['synthesis',{profiles:{}}],['events',{events:Array.from({length:13},()=>({}))}],['extract',{observations:Array.from({length:41},()=>({}))}]];
+  for(const [task,value]of cases){
+    const h=setup({responses:[new Error('GrammarMatcherInitError'),response(JSON.stringify(value))]});
+    await h.init();const result=await h.complete(task);
+    assert.equal(h.calls.length,2);assert.equal(h.calls[1].response_format,undefined);assert.equal(result.code,'MODEL_OUTPUT_INVALID');assert.equal(result.result,undefined);
+  }
 });

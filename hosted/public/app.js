@@ -17,8 +17,8 @@ function savePreference() {
   const kind = $("#edit-preference-kind").value;
   const { role, preference } = state.editor;
   try {
-    if (preference && (preference.label !== label || preference.kind !== kind)) addEdit({ role, action: "remove", kind: preference.kind, label: preference.label });
-    addEdit({ role, action: "add", kind, label });
+    const edits = preference && (preference.label !== label || preference.kind !== kind) ? [{ role, action: "remove", kind: preference.kind, label: preference.label }] : [];
+    addEdits([...edits, { role, action: "add", kind, label }]);
     $("#edit-preference-dialog").close();
     renderProfiles();
     renderRecipient();
@@ -27,7 +27,7 @@ function savePreference() {
 }
 
 function preferenceCard(role, preference) {
-  const sourceLabel = preference.source === "rules" || preference.source === "unverified-rule" ? "规则候选 · 待确认" : LEVEL_NAMES[preference.level] || "待确认";
+  const sourceLabel = insightSourceLabel(preference);
   const tags = node("span", {}, node("span", { class: `tag ${levelClass(preference.level)}`, text: sourceLabel }));
   if (STATUS_NAMES[preference.status]) tags.append(node("span", { class: `tag ${preference.status === "conflicted" ? "danger" : "neutral"}`, text: STATUS_NAMES[preference.status] }));
   const actions = node("div", { class: "preference-actions" });
@@ -37,13 +37,13 @@ function preferenceCard(role, preference) {
   }}));
   actions.append(node("button", { type: "button", text: "修改", onclick: () => openPreferenceEditor(role, preference) }),
     node("button", { type: "button", class: "remove-preference", text: "移除", "aria-label": `移除${preference.label}`, onclick: () => {
-      try { addEdit({ role, action: "remove", kind: preference.kind, label: preference.label }); renderProfiles(); toast("已移除这条线索。"); }
+      try { addEdit({ role, action: "remove", kind: preference.kind, label: preference.label }); renderProfiles(); toast("已提交这条线索的移除请求。"); }
       catch (error) { notify(error.message, true); }
     }}));
   return node("article", { class: `preference ${preference.level}` },
     node("div", { class: "preference-top" }, node("span", { class: "preference-title", text: preference.label }), tags),
     evidence(preference.evidence), evidence(preference.counter_evidence, true),
-    preference.source === "model-event" ? node("p", { class: "field-hint", text: "模型依据上下文识别；引用来源已核对，语义解释仍请你确认。" }) : preference.source === "rules" || preference.source === "unverified-rule" ? node("p", { class: "field-hint", text: "仅由词句规则初筛，尚未理解对话含义。必须确认后才作为选礼依据。" }) : null,
+    preference.level === "user_confirmed" ? null : preference.source === "model-event" || preference.source === "model" ? node("p", { class: "field-hint", text: "模型依据上下文识别；引用来源已核对，语义解释仍请你确认。" }) : isRuleCandidate(preference) ? node("p", { class: "field-hint", text: "仅由词句规则初筛，尚未理解对话含义。确认后才作为选礼依据；可能已有或不喜欢的物品会先提示核对。" }) : null,
     preference.level === "user_confirmed" && !list(preference.evidence).length ? node("p", { class: "field-hint", text: "由用户补充，不冒充聊天中出现过的原话。" }) : null, actions);
 }
 
@@ -58,21 +58,22 @@ function observation(item, fallback) {
   const label = item.label || item.title || fallback || "观察线索";
   const detail = item.description || item.behavior || item.context || "";
   return node("div", { class: "observation" }, node("h5", { text: label }),
-    node("span", { class: `tag ${levelClass(item.level)}`, text: LEVEL_NAMES[item.level] || "对话观察" }),
+    node("span", { class: `tag ${levelClass(item.level)}`, text: insightSourceLabel(item) }),
     item.context && item.behavior ? node("p", { text: `当${item.context}时：${item.behavior}` }) : detail && detail !== label ? node("p", { text: detail }) : null,
     item.session_count || item.independent_sessions ? node("p", { class: "field-hint", text: `来自 ${item.session_count || item.independent_sessions} 次独立会话${item.day_count || item.evidence_days ? `，跨 ${item.day_count || item.evidence_days} 天` : ""}。${item.scope_note || item.note || ""}` }) : null,
     evidence(item.evidence), evidence(item.counter_evidence, true),
+    isRuleCandidate(item) ? node("p", { class: "field-hint", text: "这是待核对的措辞线索，不代表已确定的性格或送礼偏好。送礼方式请在选礼页补充。" }) : null,
     ["model", "model-event"].includes(item.source) && !list(item.counter_evidence).length ? node("p", { class: "field-hint", text: "本次已读片段中未附相反线索，不代表其他情境下也成立。" }) : null);
 }
 
 function eventCard(item) {
-  const stance = item.stance === "explicit" ? "本人明确表达" : item.stance === "historical" ? "过往情境" : "情境推测 · 待确认";
+  const stance = item.stance === "historical" || item.status === "historical" ? "过往情境" : item.level === "direct" && item.stance === "explicit" ? "原话表达 · 模型识别" : "情境推测 · 待确认";
   const details = node("dl", { class: "event-facts" });
   for (const [key, title] of [["context", "发生情境"], ["behavior", "表达或行动"], ["outcome", "结果与反馈"]]) {
     details.append(node("dt", { text: title }), node("dd", { text: item[key] || "原话未说明" }));
   }
   return node("article", { class: "event-card" },
-    node("div", { class: "preference-top" }, node("h5", { text: item.label || "一次聊天事件" }), node("span", { class: `tag ${item.stance === "inferred" ? "inferred" : "neutral"}`, text: stance })),
+    node("div", { class: "preference-top" }, node("h5", { text: item.label || "一次聊天事件" }), node("span", { class: `tag ${item.level === "inferred" ? "inferred" : "neutral"}`, text: stance })),
     details, evidence(item.evidence), evidence(item.counter_evidence, true));
 }
 
@@ -88,7 +89,7 @@ function renderProfiles() {
   const fullyCovered = semantic.model_messages_fully_processed ?? semantic.messages_fully_processed;
   const totalChars = semantic.chars_total ?? semantic.total_chars;
   const processedChars = semantic.chars_processed ?? semantic.processed_chars ?? 0;
-  let coverage = modelUsed ? `基础扫描 ${total} 条 · LLM 精读涉及 ${covered} / ${total} 条消息${semantic.failed_batches ? ` · ${semantic.failed_batches} 批失败` : ""}${semantic.omitted_messages ? ` · ${semantic.omitted_messages} 条未发送` : ""}` : modelAttempted ? "浏览器规则预览 · 模型尚未完成，以下为基础线索" : "浏览器规则预览 · 提取明确表达，未调用 LLM";
+  let coverage = modelUsed ? `基础扫描 ${total} 条 · LLM 精读涉及 ${covered} / ${total} 条消息${semantic.failed_batches ? ` · ${semantic.failed_batches} 批失败` : ""}${semantic.omitted_messages ? ` · ${semantic.omitted_messages} 条未发送` : ""}` : modelAttempted ? "浏览器规则预览 · 模型尚未完成，以下线索需要确认" : "浏览器规则预览 · 仅整理待确认候选，未调用 LLM";
   if (modelUsed && fullyCovered != null && fullyCovered !== covered) coverage += `（其中 ${fullyCovered} 条全文已读，其余为消息片段）`;
   if (modelUsed && totalChars != null) coverage += ` · 模型字符处理 ${Number(processedChars).toLocaleString("zh-CN")} / ${Number(totalChars).toLocaleString("zh-CN")}`;
   if (modelUsed && semantic.unprocessed_chars) coverage += ` · ${Number(semantic.unprocessed_chars).toLocaleString("zh-CN")} 字符未完成处理`;
@@ -98,10 +99,10 @@ function renderProfiles() {
   const synthesisStatus = semantic.synthesis?.status;
   if (modelUsed && synthesisLabels[synthesisStatus]) coverage += ` · ${synthesisLabels[synthesisStatus]}`;
   if (modelUsed && semantic.synthesis?.evidence_count != null) coverage += ` · 归纳输入 ${semantic.synthesis.evidence_count} 条原话${semantic.synthesis.evidence_omitted ? `，另有 ${semantic.synthesis.evidence_omitted} 条原话未进入归纳` : ""}`;
-  const stageLabels = { complete: "已完成", partial: "部分完成", failed: "未完成", pending: "待完成", needs_review: "待你确认", no_evidence: "证据不足", insufficient_evidence: "证据不足", skipped_limit: "超限跳过", not_configured: "规则模式", not_supported: "未启用" };
+  const stageLabels = { complete: "已完成", partial: "部分完成", failed: "未完成", pending: "待完成", needs_review: "待你确认", no_evidence: "证据不足", insufficient_evidence: "证据不足", skipped_limit: "超限跳过", not_configured: "规则模式", not_supported: "未启用", cleared_after_review: "画像已更正，旧归纳已清除" };
   replace("#analysis-summary", node("div", {}, node("strong", { text: `从 ${total} 条聊天里，整理你们各自的偏好` }), node("p", { text: `${coverage}。画像根据当前片段生成，不能代替完整的个人了解。` }),
     list(report.stages).length ? node("div", { class: "report-stages" }, ...report.stages.map(stage => node("span", { class: `stage-chip ${stage.status === "failed" ? "failed" : ""}`, title: stage.detail || "", text: `${stage.title || stage.id} · ${stageLabels[stage.status] || stage.status || ""}` }))) : null),
-    node("span", { class: `tag ${modelUsed && !semantic.failed_batches && synthesisStatus !== "failed" ? "confirmed" : "neutral"}`, text: modelUsed ? semantic.failed_batches || synthesisStatus === "failed" ? "模型部分步骤未完成 · 可查看保留线索" : "分阶段分析 · 原话可追溯" : modelAttempted ? "模型尚未完成 · 基础线索可用" : "基础线索预览 · 未调用模型" }));
+    node("span", { class: `tag ${modelUsed && semantic.model_coverage_complete && !semantic.failed_batches && synthesisStatus === "complete" ? "confirmed" : "neutral"}`, text: modelUsed ? semantic.failed_batches || ["failed", "partial"].includes(synthesisStatus) ? "模型部分步骤未完成 · 可查看保留线索" : semantic.model_coverage_complete ? "分阶段分析 · 原话可追溯" : "部分片段已分析 · 请核对覆盖范围" : modelAttempted ? "模型尚未完成 · 线索待确认" : "基础候选预览 · 未调用模型" }));
   const profiles = ["self", "partner"].map(role => {
     const profile = report.profiles?.[role] || {};
     const body = node("div", { class: "profile-body" });
@@ -126,7 +127,7 @@ function renderProfiles() {
     if (list(profile.unknowns).length) body.append(category("还需要了解", 8, [node("ul", { class: "unknown-list" }, ...profile.unknowns.map(item => node("li", { text: labelOf(item) })))]));
     return node("article", { class: `panel profile-card ${role}` },
       node("div", { class: "profile-header" }, node("div", { class: "profile-avatar", "aria-hidden": "true", text: role === "self" ? "我" : "你" }),
-        node("div", {}, node("h3", { text: role === "self" ? "我的画像" : "对方的画像" }), node("p", { text: `${profile.message_count || 0} 条发言 · 已验证事实与待确认候选分开显示` })),
+        node("div", {}, node("h3", { text: role === "self" ? "我的画像" : "对方的画像" }), node("p", { text: `${profile.message_count || 0} 条发言 · 每条线索标明来源与确认状态` })),
         node("button", { class: "text-button", type: "button", text: "+ 补充偏好", onclick: () => openPreferenceEditor(role) })), body);
   });
   replace("#profiles", ...profiles);
@@ -157,11 +158,11 @@ function renderRecipient() {
   const report = state.latestReport || reviewedReport();
   if (!report) return;
   const role = $("#gift-recipient").value;
-  const preferences = list(report.profiles?.[role]?.preferences).filter(item => item.level !== "inferred" && item.status !== "historical");
+  const preferences = list(report.profiles?.[role]?.preferences).filter(item => ["direct", "user_confirmed"].includes(item.level) && !["historical", "conflicted", "needs_review"].includes(item.status) && !isRuleCandidate(item));
   const chips = preferences.slice(0, 12).map(item => node("span", { class: `recipient-chip${["avoid", "owns"].includes(item.kind) ? " avoid" : ""}`, text: `${item.kind === "owns" ? "已有" : item.kind === "avoid" ? "避开" : item.kind === "want" ? "想要" : "喜欢"} · ${item.label}` }));
   replace("#recipient-summary", node("h3", { text: `这次送给${role === "self" ? "自己" : "对方"} · 从这些线索出发` }),
     node("div", { class: "recipient-chips" }, ...(chips.length ? chips : [node("span", { class: "recipient-chip", text: "尚无明确偏好，可在左侧补充" })])),
-    node("p", { text: "已拥有、明确忌讳与冲突线索会参与排除；未确认的模型推测不会直接决定选品。" }));
+    node("p", { text: "当前已确认或模型识别的原话表达用于选品。未确认候选不作为喜好；可能已有、忌讳或冲突的物品会先提示核对。" }));
 }
 
 function renderQuestions() {
@@ -176,7 +177,7 @@ function renderQuestions() {
     if (seen.has(identity)) return false;
     seen.add(identity);
     return true;
-  }).slice(0, 5);
+  });
   if (!questions.length) { replace("#followup-questions"); return; }
   const fields = questions.map((question, index) => {
     const id = String(question.id || `question-${role}-${index}`);
@@ -276,7 +277,7 @@ function download(content, filename, mime) {
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const ROLES = { self: "我", partner: "对方", both: "双方" };
-const KIND_NAMES = { want: "愿望线索", like: "兴趣线索", owns: "可能已有的物品", avoid: "可能的忌讳" };
+const KIND_NAMES = { want: "愿望线索", like: "兴趣线索", owns: "已有物品线索", avoid: "忌讳线索" };
 const LEVEL_NAMES = { direct: "本人表达", observed: "对话观察", inferred: "推测 · 待确认", user_confirmed: "用户已确认" };
 const STATUS_NAMES = { conflicted: "存在冲突", historical: "过往偏好", changed: "偏好有变化", needs_review: "购买前核对" };
 const PAGE_SIZE = 30;
@@ -286,7 +287,7 @@ const state = {
   sourceFile: null, sourceFormat: "txt", sourceRevision: 0, inspectedRevision: -1,
   sourceReport: null, latestReport: null, reviewedCache: null, edits: [], acceptedEdits: [],
   catalog: null, answers: {}, step: 1, page: 0, generation: 0, previewVersion: 0,
-  activeController: null, busy: false, editor: null, toastTimer: null, reviewTimer: null, reviewVersion: 0,
+  activeController: null, busy: false, editor: null, toastTimer: null, reviewTimer: null, reviewVersion: 0, modelCheckController: null,
   worker: null, requestSequence: 0, pending: new Map(), mutationQueue: Promise.resolve(),
   messageEdits: new Map(), messageEditTimer: null,
   plan: "free", custom: { provider: "qwen", model: "qwen-plus", apiKey: "" },
@@ -311,6 +312,13 @@ function node(tag, attributes = {}, ...children) {
 function replace(target, ...children) { (typeof target === "string" ? $(target) : target).replaceChildren(...children.filter(Boolean)); }
 function show(target, visible = true) { (typeof target === "string" ? $(target) : target).classList.toggle("hidden", !visible); }
 function list(value) { return Array.isArray(value) ? value : []; }
+function isRuleCandidate(item) { return item?.level !== "user_confirmed" && ["rules", "unverified-rule", "unreconciled-rule"].includes(item?.source); }
+function insightSourceLabel(item) {
+  if (item?.level === "user_confirmed") return LEVEL_NAMES.user_confirmed;
+  if (isRuleCandidate(item)) return "规则候选 · 待确认";
+  if (item?.level === "direct" && ["model", "model-event"].includes(item?.source)) return "原话表达 · 模型识别";
+  return LEVEL_NAMES[item?.level] || "待确认";
+}
 function terms(value) { return String(value || "").split(/[，,、；;\n]/).map(x => x.trim()).filter(Boolean).slice(0, 30); }
 function levelClass(level) { return level === "inferred" ? "inferred" : level === "user_confirmed" ? "confirmed" : "direct"; }
 function labelOf(value) { return typeof value === "string" ? value : value?.label || value?.title || value?.description || ""; }
@@ -689,7 +697,7 @@ function refreshModelOptions() {
   const scope = full ? "按会话先后分段阅读，提取事件，再结合原话与相反线索归纳画像。完成范围随进度显示。" : `先扫描全部聊天，再选最多 ${maxBatches} 个包含上下文的片段试读；试读不能代表完整聊天。`;
   $("#analysis-scope-note").textContent = full ? "完整分析可能涉及数百段本地模型推理，耗时较长且受设备性能限制；建议先用重点试读检查模型能否可靠输出。刷新页面会清除进度。" : "建议先试读最多 12 段，确认模型可完成。未被模型读取的内容仅做规则扫描；不能用试读结果推断完整的长期人格。";
   const fallbackReason = state.freeModelIssue || (!state.config ? "暂时无法读取模型服务状态。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行免费模型。" : "默认模型暂时不可用。");
-  $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 你可以直接生成免费基础报告，整理明确愿望、喜好和忌讳，再继续选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
+  $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 免费基础报告可以整理愿望、喜好和忌讳的候选线索，需你确认后才能据此选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
   $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : available ? "开始免费模型分析" : "生成免费基础报告";
   $("#analyze-button").disabled = !state.conversation?.message_count || (chosen && !available);
   $("#rules-preview-button").disabled = !state.conversation?.message_count;
@@ -720,21 +728,30 @@ function renderModelDialog() {
   $("#save-model-settings").disabled = custom ? !proAvailable() : false;
 }
 function openModelSettings() {
+  cancelModelCheck();
   $(`input[name="model-plan"][value="${state.plan}"]`).checked = true;
   $("#custom-provider").value = state.custom.provider; $("#custom-model").value = state.custom.model; $("#custom-api-key").value = state.custom.apiKey;
   $("#model-test-status").textContent="";renderModelDialog(); $("#model-settings-dialog").showModal();
 }
+function cancelModelCheck() {
+  state.modelCheckController?.abort(); state.modelCheckController = null;
+  $("#check-custom-model").disabled = false; $("#model-test-status").textContent = "";
+}
 async function checkCustomModel(){
+  cancelModelCheck();
   const button=$("#check-custom-model"),status=$("#model-test-status");
   const provider=$("#custom-provider").value,model=$("#custom-model").value.trim(),apiKey=$("#custom-api-key").value.trim();
   if(!model||!apiKey){status.textContent="请先填写模型名称与 API 密钥。";return;}
   if(!proAvailable()){status.textContent="此账号暂时不能使用高级模型。";return;}
+  const controller = new AbortController(), generation = state.generation;
+  state.modelCheckController = controller;
   button.disabled=true;status.textContent="正在用虚构 JSON 检测 API 连接，不会发送任何聊天记录。";
   try{
-    const result=await api("/api/models/check",{tier:"pro",provider,model,api_key:apiKey,consent:true,remote_consent:true});
+    const result=await api("/api/models/check",{tier:"pro",provider,model,api_key:apiKey,consent:true,remote_consent:true},{signal:controller.signal});
+    if (state.modelCheckController !== controller || generation !== state.generation) return;
     status.textContent=`连接成功：${result.model}（${(Number(result.elapsed_ms||0)/1000).toFixed(1)} 秒）。现在可以选择试读。`;
-  }catch(error){status.textContent=`连接未通过：${safeModelError(error)}`;}
-  finally{button.disabled=false;}
+  }catch(error){if (state.modelCheckController === controller && generation === state.generation && error.name !== "AbortError") status.textContent=`连接未通过：${safeModelError(error)}`;}
+  finally{if (state.modelCheckController === controller) {state.modelCheckController=null;button.disabled=false;}}
 }
 function saveModelSettings(event) {
   event.preventDefault();
@@ -748,7 +765,7 @@ function saveModelSettings(event) {
   } else { state.freeModelIssue = null; }
   const before = modelSignature(); state.plan = plan;
   if (before !== modelSignature() || state.modelRun?.signature !== modelSignature()) { state.modelRun = null; state.partialReport = null; }
-  $("#remote-consent").checked = false; $("#model-settings-dialog").close(); refreshModelOptions();
+  cancelModelCheck(); $("#remote-consent").checked = false; $("#model-settings-dialog").close(); refreshModelOptions();
   toast(plan === "free" ? "已选择免费默认模型，无需配置密钥。" : "已选择自定义模型。密钥仅留在本次会话内存中。");
 }
 async function activatePro() {
@@ -951,14 +968,20 @@ async function analyze(mode = "model", resume = false) {
           checkAbort(signal);
           const maximum = run.synthesisBudgets?.[role] || (modelIsRemote() ? 16000 : 2600);
           const prepared = await workerCall("prepare-synthesis", { role, max_chars: maximum }, { signal });
-          if (!prepared.available) { run.synthesisRoles[role] = true; continue; }
+          if (!prepared.available) {
+            run.synthesisRoles[role] = prepared.status === "no_evidence";
+            if (!run.synthesisRoles[role]) { synthesisError = new Error(prepared.reason || "画像归纳暂未完成，请重试或切换模型。"); run.lastError = safeModelError(synthesisError); }
+            continue;
+          }
           progress(`正在归纳${ROLES[role]}的画像`, "优先使用不同日期的事件、原话和相反线索。双方分别归纳，证据不足的长期倾向留空。");
           try {
             let result;
             if (modelIsRemote()) result = await remoteModelRequest("/api/models/synthesize", { ...modelRequestFields(), profiles: prepared.profiles, chat_messages: prepared.chat_messages }, signal);
             else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 768, task: "synthesis", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); }
             checkAbort(signal);
-            report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal }); run.synthesisRoles[role] = true;
+            report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal });
+            run.synthesisRoles[role] = report.semantic?.synthesis?.roles?.[role]?.status === "complete";
+            if (!run.synthesisRoles[role]) throw Object.assign(new Error(`${ROLES[role]}的画像归纳有内容未通过原话核验，已保留通过的线索，可单独重试这一步。`), { code: "SEMANTIC_VALIDATION_FAILED", retryable: true });
           } catch (error) {
             if (error.name === "AbortError" || signal.aborted) throw abortError();
             synthesisError = error; run.lastError = safeModelError(error);
@@ -1014,10 +1037,11 @@ function queueReview() {
     }
   }, 140);
 }
-function addEdit(edit) {
-  if (state.edits.length >= 190) throw new Error("本次修改较多，请先导出当前报告，再重新开始分析。");
-  state.edits.push(edit); invalidateGifts(); queueReview();
+function addEdits(edits) {
+  if (state.edits.length + edits.length > 190) throw new Error("本次修改较多，请先导出当前报告，再重新开始分析。");
+  state.edits.push(...edits); invalidateGifts(); queueReview();
 }
+function addEdit(edit) { addEdits([edit]); }
 async function recommend(event) {
   event?.preventDefault();
   if (!state.sourceReport) { notify("请先生成双方画像。", true); return; }
@@ -1027,9 +1051,11 @@ async function recommend(event) {
   if (gift.deliver_by && gift.deliver_by < today) { notify("最晚送达日期已过去，请选择今天或未来日期。", true); return; }
   await busy("正在为这份心意找礼物", "结合收礼人的偏好、预算和忌讳重新筛选。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
-    const result = await workerCall("recommend", { gift, edits: state.edits, ...(state.catalog ? { catalog: state.catalog } : {}) }, { signal });
+    const edits = state.edits.map(edit => ({ ...edit }));
+    const result = await workerCall("recommend", { gift, edits, ...(state.catalog ? { catalog: state.catalog } : {}) }, { signal });
     if (generation !== state.generation) return;
     state.latestReport = result.report || { ...reviewedReport(), gifts: result.gifts };
+    state.reviewedCache = { report: state.latestReport, recipient: gift.recipient }; state.acceptedEdits = edits;
     renderRecipient(); renderQuestions(); renderGifts(result.gifts || state.latestReport.gifts || {});
     show("#gift-empty", false); show("#gift-results"); $("#recommend-button").textContent = "更新礼物建议";
     notify("礼物建议已更新。调整预算、喜好或送达时间后，再点击“更新礼物建议”即可重新筛选。");
@@ -1038,10 +1064,16 @@ async function recommend(event) {
 }
 async function exportReport(format) {
   if (!state.sourceReport) return;
-  await busy("正在整理报告", "报告包含已确认偏好与原话证据，请按需要保存。", async signal => {
+  await busy("正在整理报告", "报告包含已确认偏好与原话证据，请按需要保存。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
-    if (!state.latestReport) await workerCall("review", { edits: state.edits, recipient: $("#gift-recipient").value }, { signal });
-    const result = await workerCall("export", { format, edits: state.edits }, { signal });
+    const edits = state.edits.map(edit => ({ ...edit })), recipient = $("#gift-recipient").value;
+    if (!state.latestReport) {
+      const report = await workerCall("review", { edits, recipient }, { signal });
+      if (generation !== state.generation) return;
+      state.reviewedCache = { report, recipient }; state.acceptedEdits = edits; renderProfiles();
+    }
+    const result = await workerCall("export", { format, edits }, { signal });
+    if (generation !== state.generation) return;
     download(result.content, result.filename || `wechat-gift-report.${format === "json" ? "json" : "md"}`, result.mime);
     toast("报告已生成并开始下载。");
   });
@@ -1098,6 +1130,7 @@ async function importCatalog(file) {
   } catch (error) { if (generation === state.generation) notify(error instanceof SyntaxError ? "商品库 JSON 格式无效，请检查文件。" : error.message, true); }
 }
 function clearSession() {
+  cancelModelCheck();
   state.generation++; state.previewVersion++; cancelTask(); resetWorker();
   disposeLocalEngine(); state.freeModelIssue = null;
   state.sourceFile = null; state.sourceFormat = "txt"; state.sourceRevision++;
@@ -1173,9 +1206,12 @@ function bindEvents() {
   $("#open-model-settings").addEventListener("click", openModelSettings); $("#change-model").addEventListener("click", openModelSettings);
   $("#model-settings-form").addEventListener("submit", saveModelSettings);
   $("#check-custom-model").addEventListener("click", checkCustomModel);
-  for (const selector of ["#close-model-settings", "#cancel-model-settings"]) $(selector).addEventListener("click", () => $("#model-settings-dialog").close());
-  $$('input[name="model-plan"]').forEach(input => input.addEventListener("change", renderModelDialog));
+  for (const selector of ["#close-model-settings", "#cancel-model-settings"]) $(selector).addEventListener("click", () => { cancelModelCheck(); $("#model-settings-dialog").close(); });
+  $("#model-settings-dialog").addEventListener("cancel", cancelModelCheck);
+  for (const selector of ["#custom-model", "#custom-api-key"]) $(selector).addEventListener("input", cancelModelCheck);
+  $$('input[name="model-plan"]').forEach(input => input.addEventListener("change", () => { cancelModelCheck(); renderModelDialog(); }));
   $("#custom-provider").addEventListener("change", () => {
+    cancelModelCheck();
     const provider = list(state.config?.pro?.custom_providers).find(item => item.id === $("#custom-provider").value);
     $("#custom-model").value = provider?.default_model || PROVIDER_DEFAULTS[$("#custom-provider").value] || "";
     $("#custom-api-key").value = "";
@@ -1202,6 +1238,7 @@ function bindEvents() {
   $("#clear-session").addEventListener("click", clearSession);
   window.addEventListener("pageshow", event => { if (event.persisted) clearSession(); });
   window.addEventListener("pagehide", () => {
+    cancelModelCheck();
     state.generation++; state.previewVersion++;
     state.sourceReport = null; state.latestReport = null; state.reviewedCache = null; state.partialReport = null; state.preview = null;
     state.sourceFile = null; state.edits = []; state.answers = {}; state.catalog = null;

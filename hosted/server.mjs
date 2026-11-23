@@ -1,6 +1,7 @@
 /** Stateless Cloudflare Worker / Node-compatible server. Never stores chat or model keys. */
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
-const APP_VERSION = '0.6.0';
+import {hasModelResultShape} from './model-json-schemas.mjs';
+const APP_VERSION = '0.6.1';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
@@ -141,31 +142,34 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
               response_format:{type:'json_object'}};
             response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify(options)});
           }catch{
+            if(request.signal.aborted)throw new AppError('分析已取消，已完成片段仍保留。',499,'MODEL_CANCELLED',false,'cancelled');
             if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务超过 ${Math.ceil(maxWaitMs/1000)} 秒没有返回完整结果。请先测试模型连接，缩短聊天片段或稍后重试；成功片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
             throw new AppError('站点无法连接模型服务，可能是网络、上游可用性或请求取消。请先使用“不发送聊天的连接测试”。已完成片段仍保留。',502,'MODEL_PROVIDER_CONNECT',true,'provider');
           }
           finally{apiKey=null;}
-          if(!response.ok){await response.body?.cancel();throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
+          if(!response.ok){await response.body?.cancel().catch(()=>{});throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
           let output;
           try{output=await boundedJSON(response,128*1024,timeout.signal);}
-          catch(error){
+          catch{
+            await response.body?.cancel().catch(()=>{});
+            if(request.signal.aborted)throw new AppError('分析已取消，已完成片段仍保留。',499,'MODEL_CANCELLED',false,'cancelled');
             if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务在 ${Math.ceil(maxWaitMs/1000)} 秒内未返回完整 JSON。已完成片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
-            throw error;
+            throw new AppError('模型服务返回的数据不完整或格式无效，当前片段未计为成功。已完成片段仍保留，可以重试或拆小片段。',502,'MODEL_OUTPUT_INVALID',true,'validating');
           }
           const choice=output.choices?.[0];
           if(choice?.finish_reason==='length')throw new AppError('模型输出未完整，当前片段未计为成功；已保留其他片段，将尝试拆小后重读。',502,'MODEL_OUTPUT_TRUNCATED',true,'generating');
-          if(choice?.finish_reason==='content_filter'||choice?.message?.refusal)throw new AppError('模型服务未完成此片段的分析；已保留其他线索。',502);
+          if(choice?.finish_reason==='content_filter'||choice?.message?.refusal)throw new AppError('模型服务未完成此片段的分析；已保留其他线索。可以检查并移除无关内容后重试。',502,'MODEL_OUTPUT_REFUSED',false,'validating');
           if(choice?.finish_reason!=='stop')throw new AppError('模型输出未正常结束，当前片段未计为成功；已保留其他片段，可以重试。',502,'MODEL_STREAM_INTERRUPTED',true,'generating');
           const parsed=parseModelJSON(choice?.message?.content);
           if(probe){if(parsed.ok!==true)throw new AppError('模型连接成功，但没有返回预期的短 JSON，请检查模型是否支持 JSON 输出。',502,'MODEL_OUTPUT_INVALID',true,'validating');return json({ok:true,provider:provider.id,model,elapsed_ms:Math.max(0,now()-started)});}
+          const task=synthesis?'synthesis':data.task==='events'?'events':'extract';
+          if(!hasModelResultShape(task,parsed))throw new AppError('模型未返回此阶段完整且有界的结构，当前片段未计为成功。已完成片段仍保留，可以拆小片段重试。',502,'MODEL_OUTPUT_INVALID',true,'validating');
           const usage=Object.fromEntries(Object.entries(output.usage||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens'].includes(k)&&Number.isFinite(v)));
-          if(synthesis){if(!object(parsed.profiles))throw new AppError('模型未返回双方画像结构。',502);return json({profiles:parsed.profiles,usage});}
+          if(synthesis)return json({profiles:parsed.profiles,usage});
           if(data.task==='events'){
-            if(!Array.isArray(parsed.events)||parsed.events.length>12)throw new AppError('模型未返回有效的事件列表，将尝试拆小片段。',502,'MODEL_OUTPUT_INVALID',true,'validating');
             return json({events:parsed.events,usage});
           }
-          if(!Array.isArray(parsed.observations))throw new AppError('模型未返回线索列表。',502);
-          return json({observations:parsed.observations.slice(0,200),usage});
+          return json({observations:parsed.observations,usage});
         }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);active--;}
       }
       if(!['GET','HEAD'].includes(request.method))throw new AppError('请求方式不支持。',405);

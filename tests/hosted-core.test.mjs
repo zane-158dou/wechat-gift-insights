@@ -102,7 +102,8 @@ test('recipient, budget, duplicate ownership, deadlines and real-product URLs co
     {role:'partner',action:'add',kind:'avoid',label:'浓香香薰'},
     {role:'self',action:'add',kind:'like',label:'亲手写卡片'}
   ]);
-  const high=recommendForReport(report,gift).gifts,low=recommendForReport(report,{...gift,budget:150}).gifts;
+  const confirmedGift={...gift,answers:{celebration_partner:'私下送'}};
+  const high=recommendForReport(report,confirmedGift).gifts,low=recommendForReport(report,{...confirmedGift,budget:150}).gifts;
   assert.equal(high.ideas[0].title,'便携手动磨豆机');assert.notEqual(low.ideas[0].title,high.ideas[0].title);assert.equal(high.products.length,0);assert.ok(high.excluded_terms.includes('手冲壶'));assert.ok(high.delivery_advice.some(s=>s.includes('私下')));
   assert.equal(recommendForReport(report,{...gift,recipient:'self'}).gifts.ideas.some(i=>i.title.includes('咖啡')),false);
   const products=[{name:'旅行便携手动磨豆机',url:'https://item.taobao.com/item.htm?id=123',price_cny:250,tags:['磨豆机'],shop:'示例核验店',verified_on:'2026-11-23'},{name:'磨豆机豪华套装',url:'https://detail.tmall.com/item.htm?id=124',price_cny:350,tags:['磨豆机']},{name:'手冲壶',url:'https://item.taobao.com/item.htm?id=125',price_cny:100,tags:['手冲咖啡']}];
@@ -176,7 +177,7 @@ test('rare constraints omitted from compact report still actively exclude recomm
 
 test('when even internal constraint capacity is exceeded, gift recommendations are blocked', {timeout:30000},async()=>{
   const rows=[{sender:'我',text:'你好'},...Array.from({length:20001},(_,i)=>({sender:'对方',text:'我不喜欢物品'+i}))];
-  const s=await sessionWith(JSON.stringify(rows),'json'),report=await s.dispatch('analyze');assert.equal(report.profiles.partner.limits.hard_constraints_omitted,true);assert.ok(report.profiles.partner.limits.extraction_observations_omitted>0);await assert.rejects(s.dispatch('recommend',{gift}),/限制条件/);
+  const s=await sessionWith(JSON.stringify(rows),'json'),report=await s.dispatch('analyze');assert.equal(report.profiles.partner.limits.hard_constraints_omitted,true);assert.equal(report.profiles.self.limits.hard_constraints_omitted,false);assert.ok(report.profiles.partner.limits.extraction_observations_omitted>0);await assert.rejects(s.dispatch('recommend',{gift}),/限制条件/);await s.dispatch('recommend',{gift:{...gift,recipient:'self'}});
 });
 
 test('cooperative cancellation stops work and retains records for retry',async()=>{

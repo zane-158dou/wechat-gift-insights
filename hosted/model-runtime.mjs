@@ -49,7 +49,14 @@ export async function createDefaultEngine({onProgress=()=>{},signal}={}){
     }
     const task=pending.get(data.id);if(!task)return;
     if(data.type==='generation-progress'){
-      const p=data.progress||{},previous=task.progress.generated_chars||0;
+      const p=data.progress||{},newAttempt=Number.isInteger(p.generation_attempt)&&p.generation_attempt>(task.progress.generation_attempt||1);
+      if(newAttempt){
+        // Grammar fallback or the one bounded preflight retry starts prefill
+        // again. Its first-output deadline replaces the previous decode idle
+        // deadline, while the overall task deadline is never extended.
+        clearTimeout(task.firstTimer);clearTimeout(task.idleTimer);task.startFirstTimer?.();
+      }
+      const previous=newAttempt?0:task.progress.generated_chars||0;
       // Only real newly decoded output extends the idle deadline; heartbeats do not.
       if(Number.isFinite(p.generated_chars)&&p.generated_chars>previous){
         clearTimeout(task.firstTimer);clearTimeout(task.idleTimer);
@@ -78,7 +85,8 @@ export async function createDefaultEngine({onProgress=()=>{},signal}={}){
       task.timer=setTimeout(()=>stop(unavailable('免费模型准备超时。已停止等待；可以重试，或先使用免费基础分析。')),INIT_TIMEOUT_MS);
       task.idleTimer=setTimeout(initStalled,INIT_IDLE_TIMEOUT_MS);
     }else{
-      task.firstTimer=setTimeout(()=>stop(failure(type==='preflight'?'短任务预检没有及时产生结果，此设备暂不适合运行免费模型。聊天尚未开始交给模型，可重试或切换模型。':'此片段等待首个结果过久。已保留已完成片段，可缩小当前片段后继续。','MODEL_FIRST_TOKEN_TIMEOUT',task.progress.phase)),deadlines.first);
+      task.startFirstTimer=()=>{task.firstTimer=setTimeout(()=>stop(failure(type==='preflight'?'短任务预检没有及时产生结果，此设备暂不适合运行免费模型。聊天尚未开始交给模型，可重试或切换模型。':'此片段等待首个结果过久。已保留已完成片段，可缩小当前片段后继续。','MODEL_FIRST_TOKEN_TIMEOUT',task.progress.phase)),deadlines.first);};
+      task.startFirstTimer();
       task.timer=setTimeout(()=>stop(failure(type==='preflight'?'短任务预检超时，聊天尚未开始交给模型。可重试或切换模型。':'当前小段已达到处理时间上限。已完成片段仍保留，可拆分这一段继续。','MODEL_TASK_TIMEOUT',task.progress.phase)),deadlines.total);
       const pulse=()=>{if(!pending.has(id)||disposed)return;emit(task);task.pulseTimer=setTimeout(pulse,1000);};
       task.pulseTimer=setTimeout(pulse,1000);
@@ -97,7 +105,7 @@ export async function createDefaultEngine({onProgress=()=>{},signal}={}){
   return {
     model,preflight,get disposed(){return disposed;},
     async complete(messages,{max_tokens,maxTokens,task='extract',onProgress,signal:taskSignal}={}){
-      const budget=max_tokens??maxTokens??(task==='events'?512:task==='synthesis'?640:320);
+      const budget=max_tokens??maxTokens??(task==='events'||task==='synthesis'?768:320);
       if(!Number.isInteger(budget)||budget<1)throw new Error('模型输出长度参数无效。');
       return call('complete',{messages,max_tokens:Math.min(900,budget),task},{onProgress,signal:taskSignal});
     },

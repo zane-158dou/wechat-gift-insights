@@ -485,7 +485,7 @@ const SIGNALS=[
   ['like',INTENSITY+'(?:喜欢|偏爱)'],
 ].map(([kind,pattern])=>[kind,new RegExp(START+pattern+'\\s*(.+)$','u')]);
 const NON_ASSERTION=/[\x00\[\]「」『』“”"]|(?:吗|嘛)$|^(?:的不是|的东西不是|不是|不确定|什么|谁)/u;
-const HISTORY=/^(?:我\s*)?(?:以前|之前|原来|从前)/u;
+const HISTORY=/^(?:(?:但是|不过|但|另外|而且|其实)\s*)*(?:我\s*)?(?:以前|之前|原来|从前)/u;
 const CUES={
   emotion:{期待:/(?<!不)(?:好期待|很期待|超期待|特别期待|终于等到)/u,开心:/(?<!不)(?:好开心|很开心|太好了|好高兴|好快乐)/u,紧张:/(?<!不)(?:有点紧张|好紧张|很紧张|心里没底)/u,沮丧:/(?:有点失落|很难过|好难过|很沮丧|有点泄气)/u,担心:/(?<!不)(?:有点担心|我很担心|我怕|有点怕)/u},
   intent:{邀约:/(?:要不要一起|想不想一起|一起.{0,18}(?:吗|？|\?))/u,关怀:/(?:辛苦了|注意休息|照顾好自己|有我在|别太累)/u,感谢:/(?:谢谢你|多谢|感谢你)/u,询问:/(?:怎么样|方便吗|几点|为什么|什么情况|吗[！。？?\s]*$)/u,分享:/(?:给你看看|推荐给你|分享给你|我发现)/u},
@@ -502,11 +502,12 @@ const RULE_FIRST_PERSON=/^(?:(?:但是|不过|但|另外|而且|其实|以前|�
 const RULE_HOME=/^(?:(?:但是|不过|但)\s*)?(?:我?家里)\s*/u;
 const RULE_NON_FACT=/(?:什么|谁|哪个|哪本|哪种|怎么|为什么|是不是|不就是|难道|假如|如果|只是说|比如|举个例子|开玩笑|逗你|反话|并不代表|不是不|没有说|未必|不一定)/u;
 const RULE_NON_OBJECT=/^(?:安排|计划|办法|方法|想法|打算|时间|机会|选择|方案|进度|结果|答案|理由|准备|日程|空闲|问题|任务|经验|资格|名额|消息|心情|把握|生活|关系|好感|学法|法学)/u;
+const RULE_ABSTRACT_ENDING=/(?:安排|计划|办法|方法|想法|打算|机会|方案|进度|理由|日程|任务|经验|资格|名额)$/u;
 const RULE_NON_SELF_LABEL=/^(?:的|你|他|她|别人|人家|朋友|妈妈|爸爸|我爸|我妈|我的?(?:姑|姨|叔|姐|哥|妹|弟))/u;
 function ruleFactCandidate(kind,clause,label){
   if(!RULE_FIRST_PERSON.test(clause)&&!(kind==='owns'&&RULE_HOME.test(clause)))return false;
   if(!label||label.length>24||RULE_NON_SELF_LABEL.test(label)||RULE_NON_FACT.test(clause)||RULE_NON_FACT.test(label))return false;
-  if((kind==='owns'||kind==='want')&&RULE_NON_OBJECT.test(label))return false;
+  if((kind==='owns'||kind==='want')&&(RULE_NON_OBJECT.test(label)||RULE_ABSTRACT_ENDING.test(label)))return false;
   if(/[？?]/u.test(clause)||/(?:吗|么|呢|吗呀|对吧)$/u.test(clause))return false;
   if(/(?:送给(?!自己|我自己)|送(?:你|他|她|我爸|我妈|朋友))/u.test(label))return false;
   if(kind==='like'&&/^(?:的|就是|不就是|等于|是因为|源于)/u.test(label))return false;
@@ -526,14 +527,22 @@ export function* extractObservations(message){
       break;
     }
   }
-  for(const [kind,cues] of Object.entries(CUES))for(const [label,pattern] of Object.entries(cues)){const found=pattern.exec(text);if(found)yield {kind,label,message_id:message.id,quote:message.text.slice(Math.max(0,found.index-24),Math.min(message.text.length,found.index+found[0].length+36)).trim(),level:'observed'};}
+  for(const [kind,cues] of Object.entries(CUES))for(const [label,pattern] of Object.entries(cues)){const found=pattern.exec(text);if(found)yield {kind,label,message_id:message.id,quote:message.text.slice(Math.max(0,found.index-24),Math.min(message.text.length,found.index+found[0].length+36)).trim(),level:'inferred',source:'rules'};}
 }
 function evidence(observation,message){return {message_id:message.id,role:message.role,source_row:message.source_row,quote:observation.quote,timestamp:message.timestamp,source:observation.source||'rules',...(observation.session_id?{session_id:observation.session_id}:{})};}
 function chronological(a,b){return (b.timestamp||'').localeCompare(a.timestamp||'')||b.source_row-a.source_row;}
 function distinctEvidence(items,limit=Infinity){const seen=new Set(),out=[];for(const item of items){const key=item.role+':'+item.message_id+':'+item.quote;if(!seen.has(key)){seen.add(key);out.push({...item});if(out.length>=limit)break;}}return out;}
+function evidenceSource(items){return items.some(e=>e.source==='model-event')?'model-event':items.some(e=>e.source==='model')?'model':'rules';}
 function lane(){return {count:0,sources:[],ids:new Set(),evidence:[],label:'',level:'',allDated:true,lastSeen:null};}
 function addLane(bucket,observation,message){
-  if(bucket.ids.has(message.id))return;bucket.ids.add(message.id);bucket.sources.push(message);bucket.count++;
+  if(bucket.ids.has(message.id)){
+    // A later LLM interpretation of the same message is not a second source.
+    // Preserve the stronger provenance instead of letting the earlier rule scan
+    // permanently label the model result as a regex candidate.
+    const index=bucket.evidence.findIndex(e=>e.message_id===message.id),rank=s=>s==='model-event'?2:s==='model'?1:0;
+    if(index>=0&&rank(observation.source)>rank(bucket.evidence[index].source)){bucket.evidence[index]=evidence(observation,message);if(index===0){bucket.label=observation.label;bucket.level=observation.level;}}
+    return;
+  }bucket.ids.add(message.id);bucket.sources.push(message);bucket.count++;
   bucket.allDated&&=Boolean(message.timestamp);if(message.timestamp&&(!bucket.lastSeen||message.timestamp>bucket.lastSeen))bucket.lastSeen=message.timestamp;
   const item=evidence(observation,message);bucket.evidence.push(item);bucket.evidence.sort(chronological);if(bucket.evidence.length>3)bucket.evidence.length=3;
   if(bucket.evidence[0]===item){bucket.label=observation.label;bucket.level=observation.level;}
@@ -545,10 +554,10 @@ function combine(lanes){
 }
 function preference(items,kind,status,counter,cutoff=null){
   return {kind,label:items.label,level:items.level,status,support_count:cutoff?items.sources.filter(m=>m.timestamp&&m.timestamp>cutoff).length:items.count,
-    source:items.evidence.some(e=>e.source==='model-event')?'model-event':'rules',last_seen:items.evidence[0]?.timestamp||null,evidence:cutoff?items.evidence.filter(e=>e.timestamp&&e.timestamp>cutoff):items.evidence,counter_evidence:counter?.evidence||[]};
+    source:evidenceSource(items.evidence),last_seen:items.evidence[0]?.timestamp||null,evidence:cutoff?items.evidence.filter(e=>e.timestamp&&e.timestamp>cutoff):items.evidence,counter_evidence:counter?.evidence||[]};
 }
 function resolveGroup(group){
-  const direct=[...group.keys()].some(key=>key.startsWith('direct/')),prefix=direct?'direct/':'inferred/',get=(kind,past=false)=>group.get(prefix+(past?'past/':'current/')+kind);
+  const direct=[...group.keys()].some(key=>key.startsWith('direct/current/')),prefix=direct?'direct/':'inferred/',get=(kind,past=false)=>past?(group.get('direct/past/'+kind)||group.get('inferred/past/'+kind)):group.get(prefix+'current/'+kind);
   const positive=combine([get('want'),get('like')]),negative=combine([get('avoid')]),owned=combine([get('owns')]);
   const wishes=get('want');const primary=()=>wishes?.count?{...combine([wishes]),level:direct?'direct':'inferred'}:positive;
   const result=[];if(owned.count)result.push(preference(owned,'owns','active'));
@@ -559,7 +568,7 @@ function resolveGroup(group){
       result.push(preference(chosen,kind,'changed',choosePositive?negative:positive,cutoff));
     }else result.push(preference(negative,'avoid','conflicted',positive));
   }else if(positive.count||negative.count){const past=positive.count?combine([get('avoid',true)]):combine([get('want',true),get('like',true)]);result.push(preference(positive.count?primary():negative,positive.count?(wishes?.count?'want':'like'):'avoid',past.count?'changed':'active',past));}
-  else for(const kind of KINDS){const past=get(kind,true);if(past?.count)result.push(preference(past,kind,'historical'));}
+  for(const kind of KINDS){const past=get(kind,true);if(past?.count)result.push(preference(past,kind,'historical'));}
   return result;
 }
 function interaction(messages){
@@ -570,12 +579,11 @@ function interaction(messages){
   return {timed_messages:timed,active_days:days.size,speaker_switches:switches,reply_gap_samples:{self:gaps.self.length,partner:gaps.partner.length},median_reply_gap_minutes:medians,periods:[...weeks.values()].sort((a,b)=>a.week_of.localeCompare(b.week_of))};
 }
 export async function analyzeConversation(conversation,{onProgress=()=>{},cancelled=()=>false,modelObservations=[],semantic=null,modelEvents=[],semanticReadIds=new Set(),segmentation=null}={}){
-  const state=Object.fromEntries(ROLES.map(role=>[role,{count:0,terms:new Map(),expressions:new Map(),unresolved:new Map()}])),byId=new Map(conversation.messages.map(m=>[m.id,m]));
+  const state=Object.fromEntries(ROLES.map(role=>[role,{count:0,terms:new Map(),expressions:new Map(),unresolved:new Map(),omitted:0,hardOmitted:false}])),byId=new Map(conversation.messages.map(m=>[m.id,m]));
   const modelFactKeys=new Set(modelObservations.filter(o=>o.level==='direct'||o.historical).map(o=>o.message_id+':'+o.kind+':'+keyword(o.label)));
-  let omitted=0,hardOmitted=false;
   const add=(observation,message)=>{
     const target=state[message.role];if(KINDS.includes(observation.kind)){
-      const key=keyword(observation.label);if(!target.terms.has(key)){if(target.terms.size>=20000){omitted++;hardOmitted||=['avoid','owns'].includes(observation.kind);return;}target.terms.set(key,new Map());}
+      const key=keyword(observation.label);if(!target.terms.has(key)){if(target.terms.size>=20000){target.omitted++;target.hardOmitted||=['avoid','owns'].includes(observation.kind)&&!observation.historical;return;}target.terms.set(key,new Map());}
       const group=target.terms.get(key),laneKey=observation.level+'/'+(observation.historical?'past/':'current/')+observation.kind;
       if(!group.has(laneKey))group.set(laneKey,lane());addLane(group.get(laneKey),observation,message);
     }else if(['emotion','intent','style'].includes(observation.kind)){
@@ -588,15 +596,15 @@ export async function analyzeConversation(conversation,{onProgress=()=>{},cancel
     for(const observation of extractObservations(message)){
       if(!semanticReadIds.has(message.id)){
         add(observation,message);
-        if(['owns','avoid'].includes(observation.kind)){
+        if(!observation.historical&&['owns','avoid'].includes(observation.kind)){
           const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);
-          if(!map.has(k)){if(map.size>=20000){hardOmitted=true;omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unverified-rule',reason:'本地规则只发现可能的限制，未确认真实含义；请核对后再选礼。',evidence:[]});}
+          if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unverified-rule',reason:'本地规则只发现可能的限制，未确认真实含义；请核对后再选礼。',evidence:[]});}
           const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
         }
         continue;
       }
       if(!observation.historical&&['owns','avoid'].includes(observation.kind)&&!modelFactKeys.has(message.id+':'+observation.kind+':'+keyword(observation.label))){
-        const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);if(!map.has(k)){if(map.size>=20000){hardOmitted=true;omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unreconciled-rule',reason:'基础扫描发现约束，模型本轮未确认；核对前暂缓相关候选。',evidence:[]});}
+        const map=state[message.role].unresolved,k=observation.kind+':'+keyword(observation.label);if(!map.has(k)){if(map.size>=20000){state[message.role].hardOmitted=true;state[message.role].omitted++;continue;}map.set(k,{kind:observation.kind,label:observation.label,level:'inferred',status:'needs_review',source:'unreconciled-rule',reason:'基础扫描发现约束，模型本轮未确认；核对前暂缓相关候选。',evidence:[]});}
         const item=map.get(k);item.evidence.push(evidence(observation,message));item.evidence.sort(chronological);if(item.evidence.length>3)item.evidence.length=3;
       }
     }
@@ -606,12 +614,12 @@ export async function analyzeConversation(conversation,{onProgress=()=>{},cancel
     const target=state[role],preferences=[];for(const group of target.terms.values())preferences.push(...resolveGroup(group));
     preferences.sort((a,b)=>(a.last_seen||'').localeCompare(b.last_seen||'')||a.label.localeCompare(b.label,'zh'));
     const expressions={emotion:{},intent:{},style:{}};
-    for(const [key,bucket] of target.expressions){const [kind,label,level]=key.split('/');if(!expressions[kind][label]||level==='observed')expressions[kind][label]={count:bucket.count,evidence:bucket.evidence,level};}
-    profiles[role]={message_count:target.count,preferences,expressions,unresolved_constraints:[...target.unresolved.values()],limits:{preferences_found:preferences.length,preferences_returned:preferences.length,preferences_omitted:0,hard_constraints_omitted:hardOmitted,extraction_observations_omitted:omitted}};
+    for(const [key,bucket] of target.expressions){const [kind,label,level]=key.split('/');if(!expressions[kind][label]||level==='observed')expressions[kind][label]={count:bucket.count,evidence:bucket.evidence,level,source:evidenceSource(bucket.evidence)};}
+    profiles[role]={message_count:target.count,preferences,expressions,unresolved_constraints:[...target.unresolved.values()],limits:{preferences_found:preferences.length,preferences_returned:preferences.length,preferences_omitted:0,hard_constraints_omitted:target.hardOmitted,extraction_observations_omitted:target.omitted}};
   }
   const stats=interaction(conversation.messages),summary=conversationSummary(conversation);segmentation=segmentation||segmentConversation(conversation);
   const eventByLabel=new Map();for(const e of modelEvents){const k=e.role+':'+keyword(e.label);if(!eventByLabel.has(k))eventByLabel.set(k,[]);eventByLabel.get(k).push(e);}
-  for(const role of ROLES)for(const p of profiles[role].preferences){const relevant=eventByLabel.get(role+':'+keyword(p.label))||[],counter=distinctEvidence([...relevant.flatMap(e=>e.counter_evidence||[]),...relevant.filter(e=>p.kind==='avoid'?['want','like'].includes(e.kind):['want','like'].includes(p.kind)?e.kind==='avoid':false).flatMap(e=>e.evidence)]).filter(e=>!p.evidence.some(q=>q.message_id===e.message_id&&q.quote===e.quote));if(counter.length){p.counter_evidence=distinctEvidence([...p.counter_evidence,...counter]);p.status=p.evidence.every(e=>e.timestamp)&&counter.every(e=>e.timestamp)&&p.last_seen>counter.map(e=>e.timestamp).sort().at(-1)?'changed':'conflicted';}}
+  for(const role of ROLES)for(const p of profiles[role].preferences){const relevant=eventByLabel.get(role+':'+keyword(p.label))||[],counter=distinctEvidence([...relevant.flatMap(e=>e.counter_evidence||[]),...relevant.filter(e=>p.kind==='avoid'?['want','like'].includes(e.kind):['want','like'].includes(p.kind)?e.kind==='avoid':false).flatMap(e=>e.evidence)]).filter(e=>!p.evidence.some(q=>q.message_id===e.message_id&&q.quote===e.quote));if(counter.length){p.counter_evidence=distinctEvidence([...p.counter_evidence,...counter]);if(p.status!=='historical')p.status=p.evidence.every(e=>e.timestamp)&&counter.every(e=>e.timestamp)&&p.last_seen>counter.map(e=>e.timestamp).sort().at(-1)?'changed':'conflicted';}}
   const report={version:1,conversation:{...summary,missing_timestamps:summary.message_count-stats.timed_messages},profiles,interaction:stats,
     semantic:{mode:'local-rules',session_count:segmentation.sessions.length,semantic_replaced_rule_messages:semanticReadIds.size,rule_messages_processed:conversation.messages.length,rule_coverage_complete:true,synthesis:{status:'not_configured'},interpretation_note:'词句规则只能提出待核实的候选，不具备语义理解能力。未经过模型核验或用户确认的偏好不会直接用于礼物推荐。',...(semantic||{})},
     privacy:{raw_chat:'worker_memory_only',retention:'清除会话或关闭页面后移除；导出报告仅由你主动下载。',network:'规则分析不上传聊天；仅在选择模型分析后发送界面列明的分段。',automatic_redaction:'已替换常见手机号、邮箱、证件号、网址及双方昵称；仍需手动检查其他敏感信息。'}};
@@ -634,12 +642,12 @@ export function enrichReport(report){
     if(!prefs.some(p=>active(p)&&p.kind==='owns'))unknowns.push('已有物品尚未核实；没有提到不等于没有拥有。');
     if(!profile.personality_hypotheses.length)unknowns.push('不足以形成有重复证据的人格倾向；不生成类型或分数。');
     for(const p of prefs){if(questions.length>=12)break;if(['changed','conflicted'].includes(p.status))questions.push({id:'conflict_'+role+'_'+hash(p.label),question:'关于“'+p.label+'”的偏好现在是什么？',role,label:p.label,preference_kind:p.kind,reason:'出现相反线索，需要确认目前的偏好。',evidence:distinctEvidence([...p.evidence,...p.counter_evidence]),options:['现在喜欢','现在不喜欢','还不确定']});
-      else if(p.level==='inferred'&&role===recipient&&['want','like'].includes(p.kind))questions.push({id:'confirm_'+role+'_'+hash(p.label),question:'原话中「'+p.label+'」确实是收礼人目前'+(p.kind==='want'?'想要的东西':'喜欢的东西')+'吗？',role,label:p.label,preference_kind:p.kind,reason:p.source==='rules'?'本地规则只找到了相关措辞，未理解完整上下文；确认后才用于推荐。':'模型从上下文推测出这项偏好；购买前需要你确认。',evidence:p.evidence,options:['符合','不符合','不确定']});}
+      else if(p.level==='inferred'&&p.status!=='historical'&&role===recipient&&['want','like'].includes(p.kind))questions.push({id:'confirm_'+role+'_'+hash(p.label),question:'原话中「'+p.label+'」确实是收礼人目前'+(p.kind==='want'?'想要的东西':'喜欢的东西')+'吗？',role,label:p.label,preference_kind:p.kind,reason:p.source==='rules'?'本地规则只找到了相关措辞，未理解完整上下文；确认后才用于推荐。':'模型从上下文推测出这项偏好；购买前需要你确认。',evidence:p.evidence,options:['符合','不符合','不确定']});}
     profile.unknowns=unknowns;
   }
   const positive=Object.fromEntries(ROLES.map(role=>[role,new Map(report.profiles[role].preferences.filter(p=>active(p)&&['want','like'].includes(p.kind)).map(p=>[keyword(p.label),p]))])),shared=[],celebration=[];
   for(const [key,a] of positive.self){const b=positive.partner.get(key);if(b&&shared.length<30)shared.push({label:b.label,level:[a.level,b.level].includes('inferred')?'inferred':'observed',evidence:distinctEvidence([...a.evidence,...b.evidence])});}
-  for(const role of ROLES){const profile=report.profiles[role],candidates=[];for(const group of Object.values(profile.expressions))for(const item of Object.values(group))if(item.level==='observed')candidates.push(...item.evidence);for(const p of profile.preferences)if(active(p))candidates.push(...p.evidence);
+  for(const role of ROLES){const profile=report.profiles[role],candidates=[];for(const event of profile.events||[])if(event.kind==='style'&&currentExplicitEvent(event))candidates.push(...(event.asserted_evidence||[]));for(const p of profile.preferences)if(active(p))candidates.push(...p.evidence);
     for(const e of distinctEvidence(candidates))if(/生日|纪念日|庆祝|公开|私下|惊喜|安静过|仪式/u.test(e.quote)&&celebration.length<20)celebration.push({role,label:'关于庆祝方式的表达',level:'observed',evidence:[e]});}
   const relationUnknowns=[];if(!celebration.some(p=>p.role===recipient)){relationUnknowns.push('收礼人喜欢怎样庆祝尚不明确。');questions.push({id:'celebration_'+recipient,question:'收礼人更喜欢怎样收到礼物？',role:recipient,reason:'庆祝方式会影响如何送礼。',evidence:[],options:['私下送','一起体验','公开庆祝','不确定']});}
   if(!shared.length)relationUnknowns.push('未找到双方共同明确表达的相同兴趣；这不代表没有共同兴趣。');
@@ -649,7 +657,8 @@ export function enrichReport(report){
   else questions.push({id:'wish_'+recipient,question:'收礼人最近明确想要的物品或体验是什么？',role:recipient,reason:'规则提取的候选尚未确认；请填写你能核实的具体愿望。不确定可以留空。',evidence:[],answer_kind:'want'});
   if(!report.gifts)questions.push({id:'occasion_self',question:'这次为什么想送礼？',role:'self',reason:'先确定场合，再结合对方喜好选礼。',evidence:[],options:['生日','纪念日','节日']});
   if(!report.gift_request?.intent)questions.push({id:'intent_self',question:'你最想通过这份礼物表达什么？',role:'self',reason:'你的送礼动机与对方偏好分开记录。',evidence:[],options:['被记得','日常关心','庆祝共同经历','支持兴趣']});
-  report.questions=questions.slice(0,12);report.template={version:'2.0',sections:SECTIONS.map(([id,title])=>({id,title}))};
+  const essentials=questions.filter(q=>q.id==='celebration_'+recipient||q.id==='wish_'+recipient),priority=q=>(q.role===recipient?0:20)+(/^(?:resolve|conflict)_/u.test(q.id)?0:q.id.startsWith('confirm_')?5:10);
+  report.questions=[...questions.filter(q=>!essentials.includes(q)).sort((a,b)=>priority(a)-priority(b)).slice(0,12-essentials.length),...essentials];report.template={version:'2.0',sections:SECTIONS.map(([id,title])=>({id,title}))};
   const used=report.semantic.mode==='model-assisted',partial=Boolean(report.semantic.omitted_chars||report.semantic.failed_batches||report.semantic.model_coverage_complete===false);
   report.stages=[{id:'normalize',title:'识别发言人与整理记录',status:'complete',detail:'保留消息编号与原话来源。'},
     {id:'segment',title:'按会话分段',status:'complete',detail:'按时间间隔与无日期窗口整理 '+(report.semantic.session_count||0)+' 个会话；窗口不等于独立人格证据。'},
@@ -674,7 +683,7 @@ export function reviewReport(source,edits=[],recipient='partner'){
   for(const change of changes){const profile=report.profiles[change.role],matches=profile.preferences.filter(p=>p.kind===change.kind&&keyword(p.label)===keyword(change.label));
     const unresolvedMatch=(profile.unresolved_constraints||[]).find(c=>c.kind===change.kind&&keyword(c.label)===keyword(change.label));
     profile.unresolved_constraints=(profile.unresolved_constraints||[]).filter(c=>!(c.kind===change.kind&&keyword(c.label)===keyword(change.label)));
-    profile.preferences=profile.preferences.filter(p=>!matches.includes(p));if(change.action==='add'){const previous=matches.find(p=>p.status==='active')||matches[0]||unresolvedMatch;profile.preferences.push({label:change.label,kind:change.kind,level:'user_confirmed',status:'active',support_count:previous?.support_count||previous?.evidence?.length||0,last_seen:previous?.last_seen||previous?.evidence?.[0]?.timestamp||null,evidence:previous?.evidence||[],counter_evidence:previous?.counter_evidence||[]});}
+    profile.preferences=profile.preferences.filter(p=>!matches.includes(p));if(change.action==='add'){const previous=matches.find(p=>p.status==='active')||matches[0]||unresolvedMatch;profile.preferences.push({label:change.label,kind:change.kind,level:'user_confirmed',source:'user',status:'active',support_count:previous?.support_count||previous?.evidence?.length||0,last_seen:previous?.last_seen||previous?.evidence?.[0]?.timestamp||null,evidence:previous?.evidence||[],counter_evidence:previous?.counter_evidence||[]});}
   }
   if(changes.length){for(const profile of Object.values(report.profiles))for(const field of ['behavior_patterns','personality_hypotheses','gifting_style'])profile[field]=[];report.semantic.synthesis={status:'cleared_after_review',reason:'画像已修改，旧的模型归纳已清除。'};}
   return enrichReport(report);
@@ -696,6 +705,7 @@ export function parseCatalog(payload=[]){
 }
 export function validateGift(value={}){if(!record(value))throw new Error('请填写送礼需求。');const recipient=value.recipient||'partner';if(!ROLES.includes(recipient))throw new Error('请选择有效的收礼人。');return {occasion:label(value.occasion||'生日',50),budget:money(value.budget),deliver_by:day(value.deliver_by),style:value.style?label(value.style,70):'',intent:value.intent?label(value.intent,100):'',exclude:labels(value.exclude),recipient,preferences:labels(value.preferences),answers:record(value.answers)?value.answers:{}};}
 function active(p){return ['direct','user_confirmed'].includes(p.level)&&!['historical','conflicted'].includes(p.status);}
+function currentExplicitEvent(event){return event.level==='direct'&&event.stance==='explicit'&&(!event.counter_evidence?.length||event.evidence.every(e=>e.timestamp)&&event.counter_evidence.every(e=>e.timestamp)&&event.timestamp>event.counter_evidence.map(e=>e.timestamp).sort().at(-1));}
 function blockedBy(terms,fields){return terms.some(term=>{const key=keyword(term);return key&&fields.some(field=>keyword(field).includes(key));});}
 function searchURL(query){return 'https://s.taobao.com/search?q='+encodeURIComponent(query);}
 function priority(p){return (p.kind==='want'?4:2)+(p.level==='user_confirmed'?1:0)+Math.min(p.support_count||0,3)*0.1;}
@@ -733,7 +743,7 @@ function answerEdits(report,gift){
 export function recommendForReport(baseReport,rawGift,catalog=[]){
   const gift=validateGift(rawGift);let report=reviewReport(baseReport,[],gift.recipient);const extra=answerEdits(report,gift);if(extra.length)report=reviewReport(report,extra,gift.recipient);
   if(report.profiles[gift.recipient].limits?.hard_constraints_omitted)throw new Error('部分限制条件超出分析容量；请缩短日期范围后重新分析，再生成选礼建议。');
-  const preferences=report.profiles[gift.recipient].preferences,direct=preferences.filter(p=>p.level!=='inferred'&&p.status!=='historical'),blocked=[...new Set([...gift.exclude,...(report.profiles[gift.recipient].unresolved_constraints||[]).map(c=>c.label),...direct.filter(p=>['avoid','owns'].includes(p.kind)||p.status==='conflicted').map(p=>p.label)])],positive=direct.filter(p=>['want','like'].includes(p.kind)&&p.status!=='conflicted'&&!blockedBy(blocked,[p.label])).sort((a,b)=>priority(b)-priority(a));
+  const preferences=report.profiles[gift.recipient].preferences,direct=preferences.filter(p=>['direct','user_confirmed'].includes(p.level)&&p.status!=='historical'),blocked=[...new Set([...gift.exclude,...(report.profiles[gift.recipient].unresolved_constraints||[]).map(c=>c.label),...direct.filter(p=>['avoid','owns'].includes(p.kind)||p.status==='conflicted').map(p=>p.label)])],positive=direct.filter(p=>['want','like'].includes(p.kind)&&p.status!=='conflicted'&&!blockedBy(blocked,[p.label])).sort((a,b)=>priority(b)-priority(a));
   const products=parseCatalog(catalog),ranked=[],blockedKeys=blocked.map(keyword),blockedComponents=componentKeys().filter(component=>blockedKeys.some(key=>key.includes(component)));for(const product of products){
     const fields=[product.name,...product.tags].map(keyword);
     if(!product.available||product.price_cny>gift.budget||gift.deliver_by&&product.estimated_delivery&&product.estimated_delivery>gift.deliver_by||product.occasions.length&&!product.occasions.some(occasion=>keyword(occasion)===keyword(gift.occasion))||blockedKeys.some(term=>fields.some(field=>field.includes(term)))||blockedComponents.some(term=>fields.some(field=>field.includes(term))))continue;
@@ -741,7 +751,7 @@ export function recommendForReport(baseReport,rawGift,catalog=[]){
     const matchesStyle=gift.style&&blockedBy([gift.style],product.styles),matchesIntent=gift.intent&&blockedBy([gift.intent],product.styles),score=matches.slice(0,3).reduce((sum,p)=>sum+priority(p),0)+Number(Boolean(matchesStyle))+Number(Boolean(matchesIntent));
     ranked.push({score,card:{id:product.id,name:product.name,platform:product.platform,url:product.url,price_cny:product.price_cny.toFixed(2),shop:product.shop,estimated_delivery:product.estimated_delivery,verified_on:product.verified_on,reason:'符合收礼人的线索：'+matches.slice(0,3).map(p=>p.label).join('、'),matches_style:Boolean(matchesStyle),matches_intent:Boolean(matchesIntent),evidence:distinctEvidence(matches.flatMap(p=>p.evidence),4),delivery_status:product.estimated_delivery?'catalog_estimate':'unverified',warnings:[product.estimated_delivery?'到货日期来自商品目录，请向商家再次确认。':'到货日期未核验，请先在商品页确认能否按时送达。',...(product.verified_on?[]:['商品目录未记录核验日期，请确认价格和库存。'])]}});
   }
-  const profile=report.profiles[gift.recipient],boundaries=profile.expressions.style['表达具体边界'],eventBoundaries=(profile.events||[]).filter(e=>e.kind==='style'&&e.stance==='explicit').flatMap(e=>e.evidence).filter(e=>/不想公开|不喜欢公开|别在|不喜欢被|私下|两个人|安静.{0,3}过|不要惊喜|不喜欢惊喜|不想要惊喜|提前告诉|先商量|安静过|低调/u.test(e.quote)),boundaryEvidence=distinctEvidence([...(boundaries?.level==='observed'?boundaries.evidence:[]),...eventBoundaries],12),advice=[];
+  const profile=report.profiles[gift.recipient],eventBoundaries=(profile.events||[]).filter(e=>e.kind==='style'&&currentExplicitEvent(e)).flatMap(e=>e.asserted_evidence||[]).filter(e=>/不想公开|不喜欢公开|别在|不喜欢被|私下|两个人|安静.{0,3}过|不要惊喜|不喜欢惊喜|不想要惊喜|提前告诉|先商量|安静过|低调/u.test(e.quote)),boundaryEvidence=distinctEvidence(eventBoundaries,12),advice=[];
   if(boundaryEvidence.length)advice.push('尊重收礼人说过的庆祝边界，先确认时间和场地，再安排送出。');if(boundaryEvidence.some(e=>e.quote.split(/[，,。；;！!？?\n]/u).some(clause=>!/不(?:喜欢|想|愿意|要).{0,8}(?:私下|低调|安静|两个人)|(?:朋友|老板|他|她)(?:喜欢|想)/u.test(clause)&&/安静|不想公开|不喜欢公开|不要在.{0,20}(?:餐厅|人多|公开)|别在.{0,20}(?:公开|人多|餐厅)|低调|私下|两个人.{0,8}(?:吃|过|庆祝)/u.test(clause))))advice.push('优先考虑私下送礼，避免未经同意的公开庆祝。');
   if(boundaryEvidence.some(e=>/不要惊喜|不喜欢惊喜|不想要惊喜|提前告诉|先商量/u.test(e.quote)))advice.push('先与收礼人商量具体安排，避免未经确认的惊喜。');
   const sender=gift.recipient==='partner'?'self':'partner';if(report.profiles[sender].preferences.some(p=>active(p)&&/卡片|手写/u.test(p.label)))advice.push('送礼人提过喜欢手写表达，可以附一张说明选礼缘由的卡片。');
@@ -798,7 +808,7 @@ export function validateObservations(observations,fragments,conversation){
     if(!record(item)||Object.keys(item).sort().join(',')!=='kind,label,message_id,quote'||![item.kind,item.label,item.message_id,item.quote].every(x=>typeof x==='string')||!ids.has(item.message_id)||!actual.has(item.message_id)){rejected++;continue;}
     const {kind,label:raw,quote,message_id:id}=item,key=keyword(raw),source=actual.get(id),sent=ids.get(id);
     if(![...KINDS,'emotion','intent','style'].includes(kind)||raw.length<2||raw.length>40||key.length<2||key.length>34||/[<>\[\]\r\n]/u.test(raw)||anonymize(raw)!==raw.trim()||FORBIDDEN.test(raw)||quote.trim().length<2||quote.length>160||!source.text.includes(quote)||!sent.some(f=>f.role===source.role&&f.text.includes(quote))||CUES[kind]&&!Object.hasOwn(CUES[kind],raw)){rejected++;continue;}
-    const unique=id+':'+kind+':'+key+':'+quote;if(seen.has(unique)){rejected++;continue;}seen.add(unique);accepted.push({message_id:id,kind,label:raw.trim(),quote,level:'inferred',historical:false});
+    const unique=id+':'+kind+':'+key+':'+quote;if(seen.has(unique)){rejected++;continue;}seen.add(unique);accepted.push({message_id:id,kind,label:raw.trim(),quote,level:'inferred',source:'model',historical:false});
   }return {observations:accepted,accepted:accepted.length,rejected};
 }
 function mergeRanges(ranges){const sorted=ranges.sort((a,b)=>a[0]-b[0]),merged=[];for(const range of sorted){const last=merged.at(-1);if(last&&range[0]<=last[1])last[1]=Math.max(last[1],range[1]);else merged.push([...range]);}return merged;}
@@ -860,12 +870,12 @@ export function reportMarkdown(report){
     report.semantic.mode==='model-assisted'?'模型：'+escapeMD(report.semantic.model_name||'已配置模型')+'。模型处理 '+report.semantic.processed_messages+' 条消息中的 '+report.semantic.processed_chars+' 字符 / 全部 '+report.semantic.total_chars+' 字符；'+escapeMD(report.semantic.selection_strategy):'本报告为本地规则分析，尚未调用语言模型。',''];
   if(report.semantic.pipeline==='events-v2')lines.push('处理路径：会话分段 → 事件提取 → 情境行为 → 跨会话归纳。','', '会话 '+report.semantic.session_count+' 个；核验事件 '+(report.semantic.accepted_events||0)+' 个；成功片段 '+report.semantic.successful_batches+' / '+report.semantic.total_batches+'；失败 '+report.semantic.failed_batches+' 个。',report.semantic.interpretation_note||'',report.semantic.plan_truncated?'计划达到容量上限，未计划内容尚未进入模型。':'','');
   const quoteLines=evidence=>evidence.map(e=>'> '+escapeMD(e.quote)+' — '+escapeMD(e.message_id)+' / '+escapeMD(e.role)+' / 来源 '+e.source_row+(e.timestamp?' / '+escapeMD(e.timestamp):''));
-  const kinds={want:'明确愿望',like:'兴趣',avoid:'忌讳',owns:'已有物品'},levels={direct:'原话明确表达',inferred:'模型推测，待确认',user_confirmed:'用户已确认',observed:'表达观察'};
+  const kinds={want:'愿望线索',like:'兴趣线索',avoid:'忌讳线索',owns:'已有物品线索'},levels={direct:'模型理解 · 引文已核验',inferred:'模型推测，待确认',user_confirmed:'用户已确认',observed:'表达观察'},levelLabel=item=>item.level==='user_confirmed'?levels.user_confirmed:['rules','unverified-rule','unreconciled-rule'].includes(item.source)?'规则候选 · 待确认':levels[item.level]||item.level;
   for(const role of ROLES){const p=report.profiles[role];lines.push('## '+(role==='self'?'我的人物画像':'对方的人物画像'),'','该方消息 '+p.message_count+' 条。',p.limits.note||'');
-    if(p.events?.length){lines.push('### 事件与情境','');for(const event of p.events){lines.push('#### '+escapeMD(event.label),'','会话 '+escapeMD(event.session_id)+'；类型 '+escapeMD(event.kind)+'；解释状态 '+escapeMD(event.stance)+'。',event.context?'情境：'+escapeMD(event.context):'',event.behavior?'行为：'+escapeMD(event.behavior):'',event.outcome?'已知结果：'+escapeMD(event.outcome):'结果：聊天未说明。','',...quoteLines(event.evidence));if(event.counter_evidence.length)lines.push('','反证与相反线索：','',...quoteLines(event.counter_evidence));lines.push('');}if(p.limits.events_omitted)lines.push('另有 '+p.limits.events_omitted+' 个事件未在摘要展开，全部约束仍在当前会话内参与筛选。','');}
+    if(p.events?.length){lines.push('### 事件与情境','');for(const event of p.events){lines.push('#### '+escapeMD(event.label),'','会话 '+escapeMD(event.session_id)+'；类型 '+escapeMD(event.kind)+'；模型原始立场 '+escapeMD(event.stance)+'；核对后状态：'+levelLabel(event)+'。',event.context?'情境：'+escapeMD(event.context):'',event.behavior?'行为：'+escapeMD(event.behavior):'',event.outcome?'已知结果：'+escapeMD(event.outcome):'结果：聊天未说明。','',...quoteLines(event.evidence));if(event.counter_evidence.length)lines.push('','反证与相反线索：','',...quoteLines(event.counter_evidence));lines.push('');}if(p.limits.events_omitted)lines.push('另有 '+p.limits.events_omitted+' 个事件未在摘要展开，全部约束仍在当前会话内参与筛选。','');}
     if(p.unresolved_constraints?.length){lines.push('### 需要核对的约束','');for(const c of p.unresolved_constraints)lines.push('- '+escapeMD(c.label)+'：'+escapeMD(c.reason),'',...quoteLines(c.evidence),'');}
-    for(const item of p.preferences){lines.push('### '+kinds[item.kind]+'：'+escapeMD(item.label),'',levels[item.level]+'；状态：'+item.status+'；支持消息 '+item.support_count+' 条。','',...quoteLines(item.evidence));if(item.counter_evidence.length)lines.push('','反证或较早的相反线索：','',...quoteLines(item.counter_evidence));lines.push('');}
-    for(const [field,title] of [['behavior_patterns','表达与行为观察'],['personality_hypotheses','人物倾向假设'],['gifting_style','送礼与庆祝风格']]){lines.push('### '+title,'');if(!p[field].length)lines.push('证据不足，留空。','');for(const entry of p[field]){lines.push('- '+escapeMD(entry.label)+(entry.description?'：'+escapeMD(entry.description):entry.behavior?'：'+escapeMD(entry.behavior):'')+'（'+(levels[entry.level]||entry.level)+'）',entry.context?'适用情境：'+escapeMD(entry.context):'','',...quoteLines(entry.evidence),'');if(entry.counter_evidence?.length)lines.push('反证与适用限制：','',...quoteLines(entry.counter_evidence),'');}}
+    for(const item of p.preferences){lines.push('### '+kinds[item.kind]+'：'+escapeMD(item.label),'',levelLabel(item)+'；状态：'+item.status+'；支持消息 '+item.support_count+' 条。','',...quoteLines(item.evidence));if(item.counter_evidence.length)lines.push('','反证或较早的相反线索：','',...quoteLines(item.counter_evidence));lines.push('');}
+    for(const [field,title] of [['behavior_patterns','表达与行为观察'],['personality_hypotheses','人物倾向假设'],['gifting_style','送礼与庆祝风格']]){lines.push('### '+title,'');if(!p[field].length)lines.push('证据不足，留空。','');for(const entry of p[field]){lines.push('- '+escapeMD(entry.label)+(entry.description?'：'+escapeMD(entry.description):entry.behavior?'：'+escapeMD(entry.behavior):'')+'（'+levelLabel(entry)+'）',entry.context?'适用情境：'+escapeMD(entry.context):'','',...quoteLines(entry.evidence),'');if(entry.counter_evidence?.length)lines.push('反证与适用限制：','',...quoteLines(entry.counter_evidence),'');}}
     lines.push('### 待确认','',...p.unknowns.map(text=>'- '+escapeMD(text)),'');
   }
   lines.push('## 双方互动与庆祝偏好','','活跃天数：'+report.interaction.active_days+'；发言切换次数：'+report.interaction.speaker_switches+'。统计只描述本次记录，不衡量关系质量。','',...report.relationship_context.shared_interests.map(p=>'- 共同兴趣：'+escapeMD(p.label)),...report.relationship_context.unknowns.map(p=>'- '+escapeMD(p)),'','## 冲突、未知与待确认问题','',...report.questions.map(q=>'- '+escapeMD(q.question)),'','## 送礼动机与推荐','');

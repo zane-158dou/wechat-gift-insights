@@ -1,5 +1,5 @@
 import {MLCEngine,prebuiltAppConfig} from '@mlc-ai/web-llm';
-import {schemaForTask} from './model-json-schemas.mjs';
+import {schemaForTask,hasModelResultShape} from './model-json-schemas.mjs';
 // Small, allowlisted records; never cache chat or trust a model name from chat text.
 const allowed=['Qwen2.5-0.5B-Instruct-q4f16_1-MLC','Qwen2.5-0.5B-Instruct-q4f32_1-MLC'];
 const CONTEXT_TOKENS=4096,MAX_OUTPUT_CHARS=32_768;
@@ -22,20 +22,23 @@ function messagesForTask(messages,task){
 
 async function complete(payload,epoch,id){
   const task=payload.task||'extract',schema=schemaForTask(task),started=Date.now();
-  let maxTokens=payload.max_tokens??(task==='preflight'?128:task==='events'?768:320),preflightExpanded=false;
+  let maxTokens=payload.max_tokens??(task==='preflight'?128:task==='events'||task==='synthesis'?768:320),preflightExpanded=false;
   if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>900)throw fail('模型输出长度参数无效。','MODEL_INPUT_INVALID','preparing',false);
   const messages=messagesForTask(payload.messages,task);
-  let generatedChars=0,firstTokenMs=null,usage=null;
-  const progress=(phase,extra={})=>{if(epoch===operation)postMessage({id,type:'generation-progress',progress:{phase,elapsed_ms:Date.now()-started,generated_chars:generatedChars,...extra}});};
+  let generatedChars=0,firstTokenMs=null,usage=null,generationAttempt=1;
+  const progress=(phase,extra={})=>{if(epoch===operation)postMessage({id,type:'generation-progress',progress:{phase,elapsed_ms:Date.now()-started,generation_attempt:generationAttempt,generated_chars:generatedChars,...extra}});};
   const checkCancelled=()=>{if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);};
   checkCancelled();progress('tokenizing');
   // Chinese characters are not tokens: measure with the actual model tokenizer,
   // reserve template delimiters and output, and never silently drop message text.
   let inputTokens=128+messages.length*16;
   for(const message of messages){inputTokens+=(await engine.tokenize(message.content,modelId)).length;checkCancelled();}
-  if(inputTokens+maxTokens>CONTEXT_TOKENS)throw fail('此片段超出免费模型的上下文容量。已保留其他结果，可以拆成更短片段继续。','MODEL_INPUT_TOO_LARGE','tokenizing');
   for(let attempt=0;attempt<3;attempt++){
-    checkCancelled();await engine.resetChat(false,modelId);checkCancelled();progress(attempt?'retrying':'prefill',{input_tokens:inputTokens});
+    checkCancelled();
+    if(inputTokens+maxTokens>CONTEXT_TOKENS)throw fail('此片段超出免费模型的上下文容量。已保留其他结果，可以拆成更短片段继续。','MODEL_INPUT_TOO_LARGE','tokenizing');
+    generationAttempt=attempt+1;generatedChars=0;usage=null;
+    progress(attempt?'retrying':'prefill',{input_tokens:inputTokens});
+    await engine.resetChat(false,modelId);checkCancelled();
     const base={model:modelId,messages,temperature:0,max_tokens:maxTokens,stream:true,stream_options:{include_usage:true}};
     let content='',finishReason=null;
     try{
@@ -83,8 +86,7 @@ async function complete(payload,epoch,id){
     const text=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
     let result;
     try{result=JSON.parse(text);}catch{throw fail('本段未返回完整的结构化结果。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_INVALID','validating');}
-    const shape=result&&typeof result==='object'&&!Array.isArray(result)&&(task==='preflight'?result.kind==='want'&&result.label==='杯子':task==='events'?Array.isArray(result.events):task==='extract'?Array.isArray(result.observations):result.profiles&&typeof result.profiles==='object'&&!Array.isArray(result.profiles));
-    if(!shape)throw fail(task==='preflight'?'免费模型没有通过短任务预检，聊天尚未交给模型。':'模型结果格式不符合此阶段要求，可以拆分本段继续。',task==='preflight'?'MODEL_PREFLIGHT_FAILED':'MODEL_OUTPUT_INVALID','validating');
+    if(!hasModelResultShape(task,result))throw fail(task==='preflight'?'免费模型没有通过短任务预检，聊天尚未交给模型。':'模型结果格式不符合此阶段要求，可以拆分本段继续。',task==='preflight'?'MODEL_PREFLIGHT_FAILED':'MODEL_OUTPUT_INVALID','validating');
     if(task==='preflight')return {ok:true,scope:'synthetic-wish-json',elapsed_ms:Date.now()-started,first_token_ms:firstTokenMs,completion_tokens:Number.isFinite(usage?.completion_tokens)?usage.completion_tokens:null,decode_tokens_per_s:Number.isFinite(usage?.extra?.decode_tokens_per_s)?usage.extra.decode_tokens_per_s:null};
     return text;
   }
