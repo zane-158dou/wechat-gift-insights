@@ -675,7 +675,7 @@ function modelIdentity() {
     tier: "free", provider: state.config?.free?.mode === "cloud" ? "default-cloud" : "browser", model: state.config?.free?.name || "默认模型",
   };
 }
-function modelSignature() { return JSON.stringify({ ...modelIdentity(), scope: $("#analysis-scope")?.value || "all" }); }
+function modelSignature() { return JSON.stringify({ ...modelIdentity(), scope: $("#analysis-scope")?.value || "priority" }); }
 function refreshModelOptions() {
   const free = state.config?.free || {}, pro = state.config?.pro || {};
   const chosen = state.plan === "pro";
@@ -684,9 +684,9 @@ function refreshModelOptions() {
   $("#model-badge").textContent = chosen ? proAvailable() ? state.custom.apiKey ? state.custom.model : "待填写模型密钥" : "尚未获得高级版权限" : available ? free.name || "默认模型可用" : "免费基础分析可用";
   $("#model-badge").className = `tag ${available ? "confirmed" : "neutral"}`;
   const maxBatches = chosen ? pro.max_batches || 12 : free.max_batches || 12;
-  const full = ($("#analysis-scope")?.value || "all") === "all";
+  const full = ($("#analysis-scope")?.value || "priority") === "all";
   const scope = full ? "按会话先后分段阅读，提取事件，再结合原话与相反线索归纳画像。完成范围随进度显示。" : `先扫描全部聊天，再选最多 ${maxBatches} 个包含上下文的片段试读；试读不能代表完整聊天。`;
-  $("#analysis-scope-note").textContent = full ? "完整分析会逐段阅读。长聊天需要较长时间，可以暂停后从已完成的位置继续；关闭或刷新页面会清除进度。" : "重点试读用于先体验效果，未被模型阅读的内容只作规则预览。要分析长期变化，请选择完整分段分析。";
+  $("#analysis-scope-note").textContent = full ? "完整分析可能涉及数百段本地模型推理，耗时较长且受设备性能限制；建议先用重点试读检查模型能否可靠输出。刷新页面会清除进度。" : "建议先试读最多 12 段，确认模型可完成。未被模型读取的内容仅做规则扫描；不能用试读结果推断完整的长期人格。";
   const fallbackReason = state.freeModelIssue || (!state.config ? "暂时无法读取模型服务状态。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行免费模型。" : "默认模型暂时不可用。");
   $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 你可以直接生成免费基础报告，整理明确愿望、喜好和忌讳，再继续选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
   $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : available ? "开始免费模型分析" : "生成免费基础报告";
@@ -830,7 +830,7 @@ async function remoteModelRequest(path, payload, signal) {
 async function completeBatch(batch, signal) {
   if (!modelIsRemote()) {
     const engine = await localEngine(signal); checkAbort(signal);
-    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 512, task: batch.task || "events", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); checkAbort(signal);
+    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 768, task: batch.task || "events", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); checkAbort(signal);
     const field = batch.task === "extract" ? "observations" : "events";
     if (!Array.isArray(result[field])) { const error = new Error("模型没有返回可核对的事件，该片段将尝试拆小后重读。"); error.code = "MODEL_OUTPUT_INVALID"; error.retryable = true; throw error; }
     return { [field]: result[field] };
@@ -886,7 +886,7 @@ async function analyze(mode = "model", resume = false) {
     if (fresh) {
       const baseline = await workerCall("analyze", {}, { signal }); checkAbort(signal);
       state.partialReport = baseline;
-      const full = ($("#analysis-scope")?.value || "all") === "all";
+      const full = ($("#analysis-scope")?.value || "priority") === "all";
       state.modelRun = { signature: modelSignature(), cursor: 0, completed: 0, failedCursors: [], failedCount: 0, totalBatches: 0, splits: 0, done: false, finished: false, synthesisDone: false, synthesisRoles: {}, lastError: "", ...modelIdentity(),
         options: { pipeline: "events-v2", selection: full ? "all" : "priority", max_batches: full ? 131072 : settings.max_batches || 12, max_chars: settings.max_batch_chars || (modelIsRemote() ? 5000 : 1800), max_messages: settings.max_batch_messages || (modelIsRemote() ? 24 : 8) } };
     }
@@ -943,7 +943,7 @@ async function analyze(mode = "model", resume = false) {
           try {
             let result;
             if (modelIsRemote()) result = await remoteModelRequest("/api/models/synthesize", { ...modelRequestFields(), profiles: prepared.profiles, chat_messages: prepared.chat_messages }, signal);
-            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 512, task: "synthesis", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); }
+            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 768, task: "synthesis", signal, onProgress: update => { if (!signal.aborted) inferenceProgress(update); } })); }
             checkAbort(signal);
             report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal }); run.synthesisRoles[role] = true;
           } catch (error) {

@@ -78,7 +78,7 @@ test('streaming publishes actual character counts and SDK tokens without disclos
 
 test('short preflight actually runs a synthetic Chinese wish extraction',async()=>{
   const h=setup({responses:[response('{"kind":"want","label":"杯子"}')]});await h.init();const checked=await h.send('preflight');
-  assert.equal(h.calls.length,1);assert.equal(h.calls[0].max_tokens,48);assert.match(h.calls[0].messages[1].content,/虚构测试/);
+  assert.equal(h.calls.length,1);assert.equal(h.calls[0].max_tokens,128);assert.match(h.calls[0].messages[1].content,/虚构测试/);
   assert.equal(checked.result.ok,true);assert.equal(checked.result.scope,'synthetic-wish-json');assert.equal(checked.result.completion_tokens,17);assert.equal(checked.result.decode_tokens_per_s,12);
 });
 
@@ -117,4 +117,30 @@ test('concurrent work is rejected without overwriting the active generation',asy
   const work=h.complete();for(let i=0;i<10&&!finish;i++)await Promise.resolve();
   assert.equal((await h.complete()).code,'MODEL_BUSY');finish(response());
   assert.equal((await work).result,'{"observations":[]}');assert.equal(h.calls.length,1);
+});
+
+test('preflight truncated at first cap retries once with a bounded larger token budget',async()=>{
+  const h=setup({responses:[
+    response('{"kind":"want"', 'length'),
+    response('{"kind":"want","label":"杯子"}')
+  ]});
+  await h.init();
+  const checked=await h.send('preflight');
+  assert.equal(checked.result.ok,true);
+  assert.deepEqual(h.calls.map(c=>c.max_tokens),[128,256]);
+  assert.equal(h.instances[0].resets,2);
+});
+
+test('preflight repeated truncation reports explicit failure without reading private messages',async()=>{
+  const h=setup({responses:[
+    response('{"kind":"want"', 'length'),
+    response('{"kind":"want"', 'length')
+  ]});
+  await h.init();
+  const checked=await h.send('preflight');
+  assert.equal(checked.code,'MODEL_PREFLIGHT_FAILED');
+  assert.equal(checked.result,undefined);
+  assert.match(checked.error,/短任务预检/);
+  assert.equal(h.calls.length,2);
+  assert.ok(h.calls.every(c=>c.messages.some(m=>m.content.includes('虚构测试'))));
 });

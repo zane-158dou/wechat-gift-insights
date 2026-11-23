@@ -1,6 +1,6 @@
 /** Stateless Cloudflare Worker / Node-compatible server. Never stores chat or model keys. */
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.5.1';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-chat',url:'https://api.deepseek.com/chat/completions'},

@@ -6,8 +6,8 @@ const CONTEXT_TOKENS=4096,MAX_OUTPUT_CHARS=32_768;
 let engine=null,modelId=null,busy=false,grammarAvailable=true,operation=0;
 const fail=(message,code,phase='generating',retryable=true)=>Object.assign(new Error(message),{code,phase,retryable});
 const grammarFailure=error=>/(grammar\s*matcher|grammar\s*compiler|xgrammar|json\s*schema|std::string)/i.test(String(error?.message||error));
-const compactInstruction=task=>task==='preflight'?'只输出 {"kind":"want或like或avoid或owns","label":"物品名"}。':task==='events'
-  ?'最多4个核心事件，分别保留明确愿望、已有物品、禁忌和送礼方式，不用单个标签合并不同事实。只用真实原话；label≤20字，context和behavior≤25字，quote≤70字；未知字段填空字符串。不要重复证据或猜测原因。只输出完整JSON。'
+const compactInstruction=task=>task==='preflight'?'只输出JSON：{"kind":"want","label":"杯子"}。不添加任何说明。':task==='events'
+  ?'最多2个最重要的核心事件，优先保留明确愿望、已有物品、禁忌和送礼方式，不用单个标签合并不同事实。只用真实原话；label≤20字，context和behavior≤25字，quote≤70字；未知字段填空字符串。不要重复证据或猜测原因。只输出完整JSON。'
   :task==='synthesis'?'每类最多1项，文字各不超过25字，引用只保留必要的真实消息编号。证据不足的数组留空；只输出完整JSON。'
   :'最多4条清晰线索，label不超过16字，quote只保留足以证明结论的连续原文短句。只输出完整JSON。';
 
@@ -21,7 +21,8 @@ function messagesForTask(messages,task){
 }
 
 async function complete(payload,epoch,id){
-  const task=payload.task||'extract',schema=schemaForTask(task),maxTokens=payload.max_tokens??(task==='events'?512:320),started=Date.now();
+  const task=payload.task||'extract',schema=schemaForTask(task),started=Date.now();
+  let maxTokens=payload.max_tokens??(task==='preflight'?128:task==='events'?768:320),preflightExpanded=false;
   if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>900)throw fail('模型输出长度参数无效。','MODEL_INPUT_INVALID','preparing',false);
   const messages=messagesForTask(payload.messages,task);
   let generatedChars=0,firstTokenMs=null,usage=null;
@@ -33,7 +34,7 @@ async function complete(payload,epoch,id){
   let inputTokens=128+messages.length*16;
   for(const message of messages){inputTokens+=(await engine.tokenize(message.content,modelId)).length;checkCancelled();}
   if(inputTokens+maxTokens>CONTEXT_TOKENS)throw fail('此片段超出免费模型的上下文容量。已保留其他结果，可以拆成更短片段继续。','MODEL_INPUT_TOO_LARGE','tokenizing');
-  for(let attempt=0;attempt<2;attempt++){
+  for(let attempt=0;attempt<3;attempt++){
     checkCancelled();await engine.resetChat(false,modelId);checkCancelled();progress(attempt?'retrying':'prefill',{input_tokens:inputTokens});
     const base={model:modelId,messages,temperature:0,max_tokens:maxTokens,stream:true,stream_options:{include_usage:true}};
     let content='',finishReason=null;
@@ -60,11 +61,21 @@ async function complete(payload,epoch,id){
       checkCancelled();
       // Retry only an unavailable grammar, once. Repeating a long bad generation
       // hides the failure for minutes; the caller can instead split this segment.
-      if(attempt===0&&grammarAvailable&&!content&&grammarFailure(error)){grammarAvailable=false;progress('retrying',{reason:'grammar_unavailable'});continue;}
+      if(attempt<2&&grammarAvailable&&!content&&grammarFailure(error)){grammarAvailable=false;progress('retrying',{reason:'grammar_unavailable'});continue;}
       throw error;
     }
     checkCancelled();progress('validating');
-    if(finishReason==='length')throw fail('本段输出未完整生成。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_TRUNCATED');
+    if(finishReason==='length'){
+      // The synthetic preflight must not fail simply because its small initial
+      // output allowance was exhausted. Retry ONCE with a bounded budget.
+      if(task==='preflight'&&!preflightExpanded&&attempt<2){
+        preflightExpanded=true;maxTokens=256;
+        progress('retrying',{reason:'preflight_output_budget',max_tokens:maxTokens});continue;
+      }
+      throw task==='preflight'
+        ? fail('免费模型短任务预检连续输出被截断。尚未分析你的聊天；请使用免费基础报告，或选择支持稳定结构化输出的云端模型。','MODEL_PREFLIGHT_FAILED','preflight',false)
+        : fail('本段输出未完整生成。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_TRUNCATED');
+    }
     if(finishReason==='abort')throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);
     if(finishReason==='content_filter')throw fail('模型未完成此片段。已保留其他结果，可以移除无关内容后重试。','MODEL_OUTPUT_INVALID','validating');
     if(finishReason!=='stop')throw fail('本段模型输出连接未正常结束。已保留其他结果，可以重试或拆分本段。','MODEL_STREAM_INTERRUPTED','generating');
@@ -97,7 +108,7 @@ self.onmessage=async({data})=>{
     }
     if(type==='complete'||type==='preflight'){
       if(!engine)throw fail('模型尚未初始化，请重试。','MODEL_UNAVAILABLE','initializing');
-      const request=type==='preflight'?{task:'preflight',max_tokens:48,messages:[{role:'system',content:'提取聊天里明确的物品偏好：想买=want，喜欢=like，不喜欢=avoid，已经有=owns。仅返回kind与不带修饰的物品名称label。'},{role:'user',content:'虚构测试聊天：我想买杯子。'}]}:payload;
+      const request=type==='preflight'?{task:'preflight',max_tokens:128,messages:[{role:'system',content:'阅读虚构测试句子，返回代表愿望的JSON对象。只写kind和label，不要解释。'},{role:'user',content:'虚构测试：我想买杯子。'}]}:payload;
       postMessage({id,result:await complete(request,epoch,id)});return;
     }
     throw fail('未知模型操作。','MODEL_INPUT_INVALID','preparing',false);
