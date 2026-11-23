@@ -1,9 +1,9 @@
 /** Stateless Cloudflare Worker / Node-compatible server. Never stores chat or model keys. */
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.5.2';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
-  deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-chat',url:'https://api.deepseek.com/chat/completions'},
+  deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
   openai: {id:'openai',name:'OpenAI',default_model:'gpt-4.1-mini',url:'https://api.openai.com/v1/chat/completions'},
 });
 // Use the same extraction/synthesis contract in browser and cloud models.
@@ -106,10 +106,12 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
           if(!verified)throw new AppError('激活码无效、已过期或不属于当前账号。',403);
           return json({entitled:true,expires_at:verified.exp},200,{'set-cookie':`wgi_pro=${data.token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${Math.floor(verified.exp-now()/1000)}`});
         }
-        if(path!=='/api/models/analyze-chunk'&&path!=='/api/models/synthesize')throw new AppError('接口不存在。',404);
+        const probe=path==='/api/models/check';
+        if(!probe&&path!=='/api/models/analyze-chunk'&&path!=='/api/models/synthesize')throw new AppError('接口不存在。',404);
         if(data.consent!==true||data.remote_consent!==true)throw new AppError('请先确认双方同意，并授权把选定片段发给模型供应商。',403);
         const synthesis=path.endsWith('/synthesize');
         const tier=data.tier;if(!['free','pro'].includes(tier))throw new AppError('请选择免费版或高级版。');
+        if(probe&&tier!=='pro')throw new AppError('只支持测试自定义模型连接。',400);
         let provider,apiKey,model;
         if(tier==='free'){
           if(!cloud)throw new AppError('免费版默认在浏览器运行，请返回页面启动免费模型。',409);
@@ -121,24 +123,41 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
         if(!provider)throw new AppError('请选择支持的模型供应商。');
         if(typeof apiKey!=='string'||apiKey.length<6||apiKey.length>600||/[\r\n\x00-\x1f]/.test(apiKey))throw new AppError('请填写有效的 API Key。');
         if(typeof model!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model))throw new AppError('模型名称无效。');
-        const messages=modelData(data,synthesis);
+        const messages=probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
         const ip=request.headers.get('cf-connecting-ip')||'anonymous';rateLimit(user.id||ip);
         if(active>=8)throw new AppError('当前分析任务较多，请稍后重试。',503);
         active++;
-        const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),upstreamTimeoutMs);
+        const timeout=new AbortController(),maxWaitMs=probe?Math.min(upstreamTimeoutMs,25_000):upstreamTimeoutMs,started=now(),timer=setTimeout(()=>timeout.abort(),maxWaitMs);
         const abort=()=>timeout.abort();request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)timeout.abort();
         try{
           let response;
-          try{response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify({model,messages,temperature:0.1,max_tokens:synthesis?1800:data.task==='events'?1400:1600,response_format:{type:'json_object'}})});}
-          catch{throw new AppError('模型服务连接中断或当前片段响应超时；已完成的片段保留。',502,'MODEL_TASK_TIMEOUT',true,'provider');}
+          try{
+            // DeepSeek V4.1 Flash defaults to high-effort thinking. That is
+            // unnecessary for bounded JSON extraction and can hit our
+            // 75-second request deadline before completing a single chunk.
+            const options={model,messages,
+              ...(provider.id==='deepseek'?{thinking:{type:'disabled'}}:{temperature:0.1}),
+              max_tokens:probe?96:synthesis?1800:data.task==='events'?1400:1600,
+              response_format:{type:'json_object'}};
+            response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify(options)});
+          }catch{
+            if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务超过 ${Math.ceil(maxWaitMs/1000)} 秒没有返回完整结果。请先测试模型连接，缩短聊天片段或稍后重试；成功片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
+            throw new AppError('站点无法连接模型服务，可能是网络、上游可用性或请求取消。请先使用“不发送聊天的连接测试”。已完成片段仍保留。',502,'MODEL_PROVIDER_CONNECT',true,'provider');
+          }
           finally{apiKey=null;}
           if(!response.ok){await response.body?.cancel();throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
-          const output=await boundedJSON(response,128*1024,timeout.signal);
+          let output;
+          try{output=await boundedJSON(response,128*1024,timeout.signal);}
+          catch(error){
+            if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务在 ${Math.ceil(maxWaitMs/1000)} 秒内未返回完整 JSON。已完成片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
+            throw error;
+          }
           const choice=output.choices?.[0];
           if(choice?.finish_reason==='length')throw new AppError('模型输出未完整，当前片段未计为成功；已保留其他片段，将尝试拆小后重读。',502,'MODEL_OUTPUT_TRUNCATED',true,'generating');
           if(choice?.finish_reason==='content_filter'||choice?.message?.refusal)throw new AppError('模型服务未完成此片段的分析；已保留其他线索。',502);
           if(choice?.finish_reason!=='stop')throw new AppError('模型输出未正常结束，当前片段未计为成功；已保留其他片段，可以重试。',502,'MODEL_STREAM_INTERRUPTED',true,'generating');
           const parsed=parseModelJSON(choice?.message?.content);
+          if(probe){if(parsed.ok!==true)throw new AppError('模型连接成功，但没有返回预期的短 JSON，请检查模型是否支持 JSON 输出。',502,'MODEL_OUTPUT_INVALID',true,'validating');return json({ok:true,provider:provider.id,model,elapsed_ms:Math.max(0,now()-started)});}
           const usage=Object.fromEntries(Object.entries(output.usage||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens'].includes(k)&&Number.isFinite(v)));
           if(synthesis){if(!object(parsed.profiles))throw new AppError('模型未返回双方画像结构。',502);return json({profiles:parsed.profiles,usage});}
           if(data.task==='events'){

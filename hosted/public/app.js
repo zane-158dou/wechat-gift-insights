@@ -279,7 +279,7 @@ const KIND_NAMES = { want: "明确愿望", like: "兴趣偏好", owns: "已经�
 const LEVEL_NAMES = { direct: "本人表达", observed: "对话观察", inferred: "推测 · 待确认", user_confirmed: "用户已确认" };
 const STATUS_NAMES = { conflicted: "存在冲突", historical: "过往偏好", changed: "偏好有变化", needs_review: "购买前核对" };
 const PAGE_SIZE = 30;
-const PROVIDER_DEFAULTS = { qwen: "qwen-plus", deepseek: "deepseek-chat", openai: "gpt-4.1-mini" };
+const PROVIDER_DEFAULTS = { qwen: "qwen-plus", deepseek: "deepseek-flash", openai: "gpt-4.1-mini" };
 const state = {
   config: null, configError: null, conversation: null, preview: null, inspected: null,
   sourceFile: null, sourceFormat: "txt", sourceRevision: 0, inspectedRevision: -1,
@@ -721,7 +721,19 @@ function renderModelDialog() {
 function openModelSettings() {
   $(`input[name="model-plan"][value="${state.plan}"]`).checked = true;
   $("#custom-provider").value = state.custom.provider; $("#custom-model").value = state.custom.model; $("#custom-api-key").value = state.custom.apiKey;
-  renderModelDialog(); $("#model-settings-dialog").showModal();
+  $("#model-test-status").textContent="";renderModelDialog(); $("#model-settings-dialog").showModal();
+}
+async function checkCustomModel(){
+  const button=$("#check-custom-model"),status=$("#model-test-status");
+  const provider=$("#custom-provider").value,model=$("#custom-model").value.trim(),apiKey=$("#custom-api-key").value.trim();
+  if(!model||!apiKey){status.textContent="请先填写模型名称与 API 密钥。";return;}
+  if(!proAvailable()){status.textContent="此账号暂时不能使用高级模型。";return;}
+  button.disabled=true;status.textContent="正在用虚构 JSON 检测 API 连接，不会发送任何聊天记录。";
+  try{
+    const result=await api("/api/models/check",{tier:"pro",provider,model,api_key:apiKey,consent:true,remote_consent:true});
+    status.textContent=`连接成功：${result.model}（${(Number(result.elapsed_ms||0)/1000).toFixed(1)} 秒）。现在可以选择试读。`;
+  }catch(error){status.textContent=`连接未通过：${safeModelError(error)}`;}
+  finally{button.disabled=false;}
 }
 function saveModelSettings(event) {
   event.preventDefault();
@@ -1159,12 +1171,14 @@ function bindEvents() {
   document.addEventListener("keydown", event => { if (state.busy && event.key === "Escape") { event.preventDefault(); cancelTask(); } });
   $("#open-model-settings").addEventListener("click", openModelSettings); $("#change-model").addEventListener("click", openModelSettings);
   $("#model-settings-form").addEventListener("submit", saveModelSettings);
+  $("#check-custom-model").addEventListener("click", checkCustomModel);
   for (const selector of ["#close-model-settings", "#cancel-model-settings"]) $(selector).addEventListener("click", () => $("#model-settings-dialog").close());
   $$('input[name="model-plan"]').forEach(input => input.addEventListener("change", renderModelDialog));
   $("#custom-provider").addEventListener("change", () => {
     const provider = list(state.config?.pro?.custom_providers).find(item => item.id === $("#custom-provider").value);
     $("#custom-model").value = provider?.default_model || PROVIDER_DEFAULTS[$("#custom-provider").value] || "";
     $("#custom-api-key").value = "";
+    $("#model-test-status").textContent = "";
   });
   $("#activate-pro").addEventListener("click", activatePro);
   $$(".step[data-step]").forEach(button => button.addEventListener("click", () => setStep(Number(button.dataset.step))));

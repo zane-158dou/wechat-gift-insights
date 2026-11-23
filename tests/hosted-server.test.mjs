@@ -11,7 +11,7 @@ const response=()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',m
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
   assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
-  assert.equal(body.version,'0.5.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
+  assert.equal(body.version,'0.5.2');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
 test('public cloud default cannot consume owner key anonymously',async()=>{
@@ -110,4 +110,41 @@ test('a provider quota response is distinguished from the resumable site rate wi
   const app=createApp({fetchImpl:async()=>new Response('vendor debug containing synthetic-secret',{status:429,headers:{'retry-after':'1'}})});
   const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));const body=await res.json();
   assert.equal(res.status,429);assert.equal(body.code,'MODEL_QUOTA');assert.equal(body.retryable,false);assert.equal(body.phase,'provider');assert.equal(body.retry_after_seconds,undefined);assert.equal(res.headers.get('retry-after'),null);assert.ok(!JSON.stringify(body).includes('synthetic-secret'));
+});
+
+test('DeepSeek Flash uses non-thinking JSON mode to avoid needless reasoning latency',async()=>{
+  let submitted;
+  const app=createApp({fetchImpl:async(url,init)=>{
+    submitted={url,body:JSON.parse(init.body)};
+    return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"events":[]}'}}]}),{headers:{'content-type':'application/json'}});
+  }});
+  const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,provider:'deepseek',model:'deepseek-flash',task:'events'}));
+  assert.equal(res.status,200);
+  assert.equal(submitted.url,'https://api.deepseek.com/chat/completions');
+  assert.deepEqual(submitted.body.thinking,{type:'disabled'});
+  assert.equal(submitted.body.response_format.type,'json_object');
+  assert.equal(PROVIDERS.deepseek.default_model,'deepseek-flash');
+});
+test('connection check sends a fixed synthetic prompt only, without any user messages',async()=>{
+  let submitted;
+  const app=createApp({fetchImpl:async(url,init)=>{
+    submitted={url,body:JSON.parse(init.body)};
+    return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"ok":true}'}}]}),{headers:{'content-type':'application/json'}});
+  }});
+  const res=await app.fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
+  assert.equal(res.status,200);
+  const result=await res.json();
+  assert.equal(result.ok,true);
+  assert.equal(submitted.body.max_tokens,96);
+  assert.deepEqual(submitted.body.thinking,{type:'disabled'});
+  assert.ok(submitted.body.messages.every(msg=>!msg.content.includes('喜欢咖啡')));
+  assert.ok(submitted.body.messages.some(msg=>msg.content.includes('虚构')));
+});
+test('upstream connection failure and deadline exceeded produce separate safe error codes',async()=>{
+  const offline=createApp({fetchImpl:async()=>{throw new Error('synthetic private upstream trace');}});
+  const r1=await offline.fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
+  const b1=await r1.json();assert.equal(b1.code,'MODEL_PROVIDER_CONNECT');assert.equal(JSON.stringify(b1).includes('private upstream trace'),false);
+  const timed=createApp({upstreamTimeoutMs:15,fetchImpl:async(url,init)=>new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}))});
+  const r2=await timed.fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
+  assert.equal((await r2.json()).code,'MODEL_TASK_TIMEOUT');
 });
