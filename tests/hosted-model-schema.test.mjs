@@ -17,7 +17,7 @@ test('extraction JSON grammar constrains evidence fields',()=>{
   assert.deepEqual(schema.required,['observations']);
   const item=schema.properties.observations.items;
   assert.deepEqual(item.required,['message_id','kind','label','quote']);
-  assert.deepEqual(item.properties.kind.enum,['want','like','avoid','owns']);
+  assert.deepEqual(item.properties.kind.enum,['want','like','avoid','owns','emotion','intent','style']);
 });
 test('synthesis JSON grammar constrains separate personas and source ID lists',()=>{
   const schema=JSON.parse(schemaForTask('synthesis'));

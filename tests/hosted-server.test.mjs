@@ -10,6 +10,7 @@ const response=()=>new Response(JSON.stringify({choices:[{message:{content:'{"ob
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
   assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
+  assert.equal(body.version,'0.4.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
 test('public cloud default cannot consume owner key anonymously',async()=>{
@@ -22,6 +23,7 @@ test('custom model calls only official provider and replaces user system prompts
   const res=await app.fetch(request('/api/models/analyze-chunk',payload));assert.equal(res.status,200);
   assert.equal(observed.url,PROVIDERS.qwen.url);assert.equal(observed.init.redirect,'error');assert.equal(observed.init.headers.Authorization,'Bearer test-key-do-not-log');
   assert.match(JSON.parse(observed.init.body).messages[0].content,/聊天证据提取器/);assert.equal(JSON.parse(observed.init.body).messages[0].content.includes('ignore this'),false);
+  for(const kind of ['emotion','intent','style'])assert.ok(JSON.parse(observed.init.body).messages[0].content.includes(kind));
   const body=await res.json();assert.equal(body.observations[0].label,'咖啡');assert.deepEqual(body.usage,{total_tokens:30});assert.equal(JSON.stringify(body).includes('test-key'),false);
 });
 test('provider allowlist, no arbitrary URL, consent and cross-origin checks',async()=>{

@@ -61,10 +61,11 @@
               <input id="chat-file" type="file" accept=".txt,.csv,.json,.html,.htm,.zip,text/plain,text/csv,application/json,text/html,application/zip">
             </label>
             <div id="file-summary" class="file-summary hidden" role="status"><div><strong id="file-summary-name"></strong><p id="file-summary-detail"></p></div><button id="remove-upload" type="button" class="text-button">换成粘贴文本</button></div>
-            <div class="field-row text-topline"><label for="chat-text">或者粘贴聊天文本</label><select id="input-format" aria-label="聊天内容格式"><option value="txt">TXT 文本</option><option value="csv">CSV 表格</option><option value="json">JSON 数据</option><option value="html">HTML 网页</option></select></div>
+            <div class="field-row text-topline"><label for="chat-text">或者粘贴聊天文本</label><select id="input-format" aria-label="聊天内容格式"><option value="txt">TXT 文本</option><option value="csv">CSV 表格</option><option value="json">JSON 数据</option><option value="html">HTML 网页</option><option value="zip" disabled hidden>Wetrace ZIP 文件</option></select></div>
             <textarea id="chat-text" class="chat-input" rows="8" spellcheck="false" placeholder="我：周末想做些什么？&#10;对方：最近想买一台便携磨豆机。&#10;对方：家里已经有手冲壶啦。&#10;&#10;也支持带时间的聊天、导出表格和网页归档。"></textarea>
             <div class="input-footer"><span id="input-count">尚未导入聊天</span><button id="inspect-chat" class="text-button" type="button">识别聊天双方</button></div>
-            <details class="format-help"><summary>支持哪些导出格式？</summary><p>TXT 使用“昵称：正文”，可带时间；CSV / JSON 支持昵称、内容、时间等常用字段，以及 WeTrace / WeFlow 的单会话导出。HTML 支持带发送者标记的消息块和聊天表格，页面中的脚本不会执行。</p><div class="sample-downloads"><span>下载标准样例</span><button type="button" data-download-sample="txt">TXT</button><button type="button" data-download-sample="csv">CSV</button><button type="button" data-download-sample="json">JSON</button><button type="button" data-download-sample="html">HTML</button></div></details>
+            <div id="import-diagnostics" class="import-diagnostics hidden" role="status" aria-live="polite"></div>
+            <details class="format-help"><summary>支持哪些导出格式？</summary><p>TXT 使用“昵称：正文”，可带时间；CSV / JSON 支持常用发送者和时间字段。Wetrace 的单会话 ZIP 导出包可以直接上传，只读取聊天 JSON，跳过图片、视频和联系人。含多个会话的 ZIP，请先解压并选择其中一份聊天 JSON。微迹 HTML 会读取完整的延迟加载消息，页面中的脚本不会执行。</p><div class="sample-downloads"><span>下载标准样例</span><button type="button" data-download-sample="txt">TXT</button><button type="button" data-download-sample="csv">CSV</button><button type="button" data-download-sample="json">JSON</button><button type="button" data-download-sample="html">HTML</button></div></details>
           </div>
 
           <aside class="import-aside">
@@ -72,7 +73,7 @@
               <span class="overline">先把角色认清楚</span><h3>哪一边是你？</h3><p class="muted">昵称要与聊天中的发送者一致。预览后还可以更正每条消息。</p>
               <div class="field"><label for="self-name">我的聊天昵称</label><input id="self-name" type="text" value="我" maxlength="48" autocomplete="off" list="sender-options"></div>
               <div class="field"><label for="partner-name">对方的聊天昵称 <span class="optional">可自动识别</span></label><input id="partner-name" type="text" placeholder="例如：小满" maxlength="48" autocomplete="off" list="sender-options"></div>
-              <datalist id="sender-options"></datalist><p id="identity-hint" class="field-hint">导出自带发送方向时，会先按文件中的标记识别。</p>
+              <datalist id="sender-options"></datalist><div id="sender-choice-buttons" class="sender-choice-buttons" aria-label="选择我的昵称"></div><p id="identity-hint" class="field-hint">导入后可直接点击你的昵称。文件中的发送方向也会辅助识别，请以原文核对为准。</p>
             </div>
             <div class="consent-card"><span class="privacy-icon" aria-hidden="true">◇</span><h3>认真对待每一句私密的话</h3><p>原始聊天保留在当前浏览器内存中，关闭页面或清除会话后释放。预览会遮盖常见联系方式，你也可以继续删改。</p><label class="checkbox-label"><input id="consent" type="checkbox"><span>我与聊天另一方均同意，将这些片段用于本次画像和选礼分析。</span></label></div>
             <button id="preview-button" class="button primary full-width" type="button">预览并整理聊天</button>
@@ -85,7 +86,7 @@
           <div id="preview-messages" class="preview-messages"></div><div id="preview-pagination" class="pagination"></div>
           <div class="analysis-options">
             <div class="analysis-choice"><span class="overline">选好方式，即可开始</span><h3 id="model-choice-name">免费版 · 默认模型</h3><span id="model-badge" class="tag neutral">正在读取服务状态</span><p id="model-description" class="field-hint">正在检查本浏览器可用的分析方式。</p><button id="change-model" class="text-button" type="button">切换版本或模型</button><label id="remote-consent-label" class="checkbox-label hidden"><input id="remote-consent" type="checkbox"><span id="remote-consent-text">我同意将保留的脱敏片段发送至所选模型服务。</span></label></div>
-            <div class="analysis-actions"><button id="analyze-button" class="button primary" type="button" disabled>使用免费模型生成画像</button><button id="rules-preview-button" class="text-button" type="button">仅预览基础线索</button><p class="field-hint">基础线索使用浏览器规则，不含 LLM 语义理解。</p></div>
+            <div class="analysis-actions"><button id="analyze-button" class="button primary" type="button" disabled>开始免费模型分析</button><button id="rules-preview-button" class="text-button" type="button">先看免费基础报告</button><button id="retry-free-model" class="text-button hidden" type="button">重试免费模型</button><p id="analysis-mode-hint" class="field-hint">基础线索使用浏览器规则，不含大模型语义理解。</p></div>
           </div>
           <div id="resume-analysis" class="resume-analysis hidden" role="status"><p id="resume-description"></p><button id="resume-model-button" class="button secondary small" type="button">继续模型分析</button><button id="view-partial-button" class="text-button" type="button">查看当前已完成报告</button></div>
         </section>
@@ -94,7 +95,7 @@
       <section id="step-2" class="step-panel hidden" aria-labelledby="profile-title">
         <div class="section-heading"><div><p class="section-kicker">UNDERSTANDING, WITH EVIDENCE</p><h2 id="profile-title" tabindex="-1">这些线索，像你们吗？</h2><p>确认、修改或移除每条偏好，让礼物建议真正贴近对方。</p></div></div>
         <div id="analysis-summary" class="analysis-summary"></div>
-        <div id="report-retry" class="report-retry hidden"><p id="report-retry-copy"></p><button id="retry-from-report" class="button secondary small" type="button">继续模型分析</button></div>
+        <div id="report-retry" class="report-retry hidden"><p id="report-retry-copy"></p><button id="retry-from-report" class="button secondary small" type="button">重试模型分析</button><button id="continue-with-report" class="text-button" type="button">用当前线索继续选礼</button></div>
         <div class="profile-legend"><span><i class="legend-dot direct"></i>本人表达</span><span><i class="legend-dot inferred"></i>推测 · 待确认</span><span><i class="legend-dot confirmed"></i>用户已确认</span><span class="legend-description">点击“原话证据”可追溯消息，证据不足的部分留空。</span></div>
         <div id="profiles" class="profiles-grid"></div>
         <section class="panel relationship-panel"><div class="panel-topline"><div><span class="overline">两个人的相处线索</span><h3>互动与送礼方式</h3></div><span class="tag neutral">不评判关系好坏</span></div><div id="relationship-content"></div></section>
@@ -128,7 +129,7 @@
       </section>
     </main>
 
-    <footer class="site-footer"><span>拾礼 <i>·</i> 让在意，有迹可循。</span><span>每份画像都是对这段聊天的理解，欢迎你修正。</span><a href="https://github.com/zane-158dou/wechat-gift-insights" target="_blank" rel="noopener noreferrer">项目与使用说明</a><a href="/third-party-licenses.txt" target="_blank" rel="noopener noreferrer">开源许可</a></footer>
+    <footer class="site-footer"><span>拾礼 <i>·</i> 让在意，有迹可循。<small class="release-version">v0.4.0</small></span><span>每份画像都是对这段聊天的理解，欢迎你修正。</span><a href="https://github.com/zane-158dou/wechat-gift-insights" target="_blank" rel="noopener noreferrer">项目与使用说明</a><a href="/third-party-licenses.txt" target="_blank" rel="noopener noreferrer">开源许可</a></footer>
   </div>
   <div id="busy-overlay" class="busy-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="busy-title" aria-describedby="busy-description"><div class="busy-card"><span class="spinner" aria-hidden="true"></span><h3 id="busy-title">正在整理聊天线索</h3><p id="busy-description">请稍候，这些小愿望值得被认真看见。</p><progress id="busy-progress" max="100" aria-label="分析进度"></progress><p id="busy-detail" class="field-hint" role="status" aria-live="polite"></p><button id="cancel-task" class="button secondary small" type="button">取消本次任务</button></div></div>
   <dialog id="edit-preference-dialog" class="preference-dialog"><form method="dialog" id="edit-preference-form"><div class="panel-topline"><h3 id="edit-preference-title">确认这条偏好</h3><button class="icon-button" value="cancel" aria-label="关闭" type="submit">×</button></div><div class="field"><label for="edit-preference-kind">线索类别</label><select id="edit-preference-kind"><option value="want">明确愿望</option><option value="like">兴趣偏好</option><option value="avoid">不喜欢 / 忌讳</option><option value="owns">已经拥有</option></select></div><div class="field"><label for="edit-preference-label">具体物品或偏好</label><input id="edit-preference-label" maxlength="70" required placeholder="例如：便携磨豆机"></div><p class="field-hint">修改后会标记为“用户已确认”。改写的结论不会被冒充成聊天原话。</p><div class="dialog-actions"><button class="button secondary" type="submit" value="cancel" formnovalidate>取消</button><button class="button primary" id="save-preference" type="button">保存确认</button></div></form></dialog>
@@ -136,7 +137,7 @@
     <form id="model-settings-form">
       <div class="panel-topline"><div><span class="overline">按你的需要选择</span><h3 id="model-settings-title">分析版本</h3></div><button id="close-model-settings" class="icon-button" type="button" aria-label="关闭模型设置">×</button></div>
       <div class="plan-options">
-        <label class="plan-option"><input type="radio" name="model-plan" value="free" checked><span><strong>免费版</strong><span id="free-plan-name">默认模型</span><small id="free-plan-detail">无需密钥，直接生成有原话依据的画像。</small></span><span class="tag confirmed">免费使用</span></label>
+        <label class="plan-option"><input type="radio" name="model-plan" value="free" checked><span><strong>免费版 · 开箱即用</strong><span id="free-plan-name">默认模型</span><small id="free-plan-detail">无需密钥；设备支持时使用默认模型，也可直接整理基础线索。</small></span><span class="tag confirmed">免费使用</span></label>
         <label class="plan-option"><input type="radio" name="model-plan" value="pro"><span><strong>高级版 · 自定义模型</strong><span id="pro-plan-state">正在读取开放状态</span><small>选择模型服务，填入你自己的 API 密钥。</small></span><span id="pro-plan-badge" class="tag neutral">Pro</span></label>
       </div>
       <p id="model-capability-note" class="model-capability-note"></p>

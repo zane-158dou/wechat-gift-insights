@@ -28,6 +28,12 @@ test('Wetrace header mismatch is rejected instead of silently missing messages',
   const doc=JSON.parse(document());doc.messageCount+=1;
   assert.throws(()=>parseRecords(JSON.stringify(doc),'json'),/数量/);
 });
+test('native Wetrace metadata cannot hide mixed sessions or message-level groups',()=>{
+  const doc=JSON.parse(document());doc.messages[0].talker='session-one';doc.messages[1].talker='session-two';
+  assert.throws(()=>inspectRecords(parseRecords(JSON.stringify(doc),'json').records,'json'),/会话/);
+  doc.messages[1].isChatRoom=true;
+  assert.throws(()=>parseRecords(JSON.stringify(doc),'json'),/私聊/);
+});
 test('generic JSON remains supported without the Wetrace marker',async()=>{
   const data=JSON.stringify([{sender:'甲',isSelf:true,text:'想去旅行'},{sender:'乙',isSelf:false,text:'喜欢徒步'}]);
   const parsed=parseRecords(data,'json');
@@ -39,17 +45,19 @@ for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=(c&1)?0xedb88320^(c>>>1):c>
 function crc(bytes){let n=0xffffffff;for(const b of bytes)n=crcTable[(n^b)&255]^(n>>>8);return (n^0xffffffff)>>>0;}
 function buildArchive(files){
   let off=0;const locals=[],dirs=[];
-  for(const {name,content,method=8} of files){
+  for(const {name,content,method=8,descriptor=false} of files){
     const title=Buffer.from(name,'utf8'),input=Buffer.from(content),body=method===8?deflateRawSync(input):input;
-    const check=crc(input),flag=0x800;
+    const check=crc(input),flag=0x800|(descriptor?8:0);
     const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(20,4);
-    local.writeUInt16LE(flag,6);local.writeUInt16LE(method,8);local.writeUInt32LE(check,14);
-    local.writeUInt32LE(body.length,18);local.writeUInt32LE(input.length,22);local.writeUInt16LE(title.length,26);
+    local.writeUInt16LE(flag,6);local.writeUInt16LE(method,8);local.writeUInt32LE(descriptor?0:check,14);
+    local.writeUInt32LE(descriptor?0:body.length,18);local.writeUInt32LE(descriptor?0:input.length,22);local.writeUInt16LE(title.length,26);
+    const trailer=Buffer.alloc(descriptor?16:0);
+    if(descriptor){trailer.writeUInt32LE(0x08074b50,0);trailer.writeUInt32LE(check,4);trailer.writeUInt32LE(body.length,8);trailer.writeUInt32LE(input.length,12);}
     const directory=Buffer.alloc(46);directory.writeUInt32LE(0x02014b50,0);directory.writeUInt16LE(20,4);directory.writeUInt16LE(20,6);
     directory.writeUInt16LE(flag,8);directory.writeUInt16LE(method,10);directory.writeUInt32LE(check,16);
     directory.writeUInt32LE(body.length,20);directory.writeUInt32LE(input.length,24);directory.writeUInt16LE(title.length,28);
-    directory.writeUInt32LE(off,42);locals.push(local,title,body);dirs.push(directory,title);
-    off+=local.length+title.length+body.length;
+    directory.writeUInt32LE(off,42);locals.push(local,title,body,trailer);dirs.push(directory,title);
+    off+=local.length+title.length+body.length+trailer.length;
   }
   const dir=Buffer.concat(dirs),eocd=Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50,0);eocd.writeUInt16LE(files.length,8);eocd.writeUInt16LE(files.length,10);
@@ -69,4 +77,66 @@ test('Wetrace ZIP extracts only chats/*.json; ignores contacts and large media',
 test('multiple chats in ZIP require explicit selection',async()=>{
   const zip=buildArchive([{name:'export/chats/a.json',content:document()},{name:'export/chats/b.json',content:document()}]);
   await assert.rejects(extractWetraceJsonFromZip(zip),/多个聊天/);
+});
+
+test('Wetrace ZIP supports stored files and streaming data descriptors',async()=>{
+  for(const options of [{method:0},{method:8,descriptor:true},{method:0,descriptor:true}]){
+    const zip=buildArchive([{name:'export/chats/test.json',content:document(),...options}]);
+    const result=await extractWetraceJsonFromZip(zip);
+    assert.equal(new TextDecoder().decode(result.bytes),document());
+  }
+});
+
+async function damagedArchive(mutator,content=document()){
+  const zip=buildArchive([{name:'export/chats/test.json',content}]);
+  const bytes=Buffer.from(await zip.arrayBuffer()),eocd=bytes.length-22,central=bytes.readUInt32LE(eocd+16);
+  mutator(bytes,central,eocd);
+  return new Blob([bytes]);
+}
+
+test('ZIP rejects large advertised compressed data before selecting that range',async()=>{
+  const zip=await damagedArchive((bytes,central)=>{
+    bytes.writeUInt32LE(200*1024*1024,central+20);bytes.writeUInt32LE(200*1024*1024,18);
+  });
+  const reads=[],file={size:zip.size,slice(start,end){reads.push(end-start);return zip.slice(start,end);}};
+  await assert.rejects(extractWetraceJsonFromZip(file),/压缩数据超过 33 MiB/);
+  assert.ok(Math.max(...reads)<1024*1024);
+});
+
+test('ZIP validates local header, directory boundaries and entry counts',async t=>{
+  const cases=[
+    ['compression mismatch',(b)=>b.writeUInt16LE(0,8),/压缩信息不一致/],
+    ['flag mismatch',(b)=>b.writeUInt16LE(0,6),/压缩信息不一致/],
+    ['name mismatch',(b)=>b[30]=88,/文件名与目录不一致/],
+    ['length mismatch',(b)=>b.writeUInt32LE(1,22),/大小或校验值不一致/],
+    ['central overlaps trailer',(b,c,e)=>b.writeUInt32LE(e-c+1,e+12),/ZIP64|损坏/],
+    ['disk count mismatch',(b,c,e)=>b.writeUInt16LE(2,e+8),/条目数量不一致/],
+    ['local offset inside directory',(b,c)=>b.writeUInt32LE(c,c+42),/位置无效/],
+  ];
+  for(const [label,mutate,error] of cases)await t.test(label,async()=>{
+    await assert.rejects(extractWetraceJsonFromZip(await damagedArchive(mutate)),error);
+  });
+});
+
+test('ZIP stops inflation at the declared output length and checks CRC',async()=>{
+  const inflated=await damagedArchive((bytes,central)=>{
+    bytes.writeUInt32LE(16,22);bytes.writeUInt32LE(16,central+24);
+  },'X'.repeat(1024*1024));
+  await assert.rejects(extractWetraceJsonFromZip(inflated),/超过声明大小/);
+  const crcMismatch=await damagedArchive((bytes,central)=>{
+    bytes.writeUInt32LE(123,14);bytes.writeUInt32LE(123,central+16);
+  });
+  await assert.rejects(extractWetraceJsonFromZip(crcMismatch),/CRC 校验失败/);
+});
+
+test('ZIP does not read unrelated media bodies for a normal export',async()=>{
+  const media='fake-media-body'.repeat(10000);
+  const zip=buildArchive([{name:'export/chats/test.json',content:document()},
+    {name:'export/chats/test.media/photo.jpg',content:media,method:0}]);
+  const secondHeader=30+Buffer.byteLength('export/chats/test.json')+deflateRawSync(Buffer.from(document())).length;
+  const mediaStart=secondHeader+30+Buffer.byteLength('export/chats/test.media/photo.jpg'),mediaEnd=mediaStart+Buffer.byteLength(media);
+  const reads=[],file={size:zip.size,slice(start,end){reads.push([start,end]);return zip.slice(start,end);}};
+  await extractWetraceJsonFromZip(file);
+  assert.ok(reads.every(([start,end])=>end<=mediaStart||start>=mediaEnd));
+  assert.ok(reads.reduce((sum,[start,end])=>sum+end-start,0)<zip.size/10);
 });

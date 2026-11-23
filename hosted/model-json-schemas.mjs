@@ -4,7 +4,7 @@ const array=items=>({type:'array',items});
 const object=properties=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const messageIds=array(string);
 const observations=object({
-  observations:array(object({message_id:string,kind:{type:'string',enum:['want','like','avoid','owns']},label:string,quote:string})),
+  observations:array(object({message_id:string,kind:{type:'string',enum:['want','like','avoid','owns','emotion','intent','style']},label:string,quote:string})),
 });
 const behavior=object({label:string,context:string,behavior:string,evidence_ids:messageIds,counter_evidence_ids:messageIds});
 const hypothesis=object({label:string,description:string,evidence_ids:messageIds,counter_evidence_ids:messageIds});

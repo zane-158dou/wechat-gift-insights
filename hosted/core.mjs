@@ -102,18 +102,21 @@ function parseWetraceJSON(doc){
   checkSize(doc.messages);
   return doc.messages.map((item,index)=>{
     if(!record(item))throw new Error('Wetrace 消息内容无效。');
+    checkGroup(item);
     const sender=clean(item.senderName);
     const unknown=!sender||sender==='未知';
     const kind=clean(item.typeName);
+    const system=kind==='system'||item.type===10000||item.type==='10000';
     let value='';
-    if(!unknown){
+    if(!unknown&&!system){
       if(kind==='text')value=item.content;
       else if(kind==='type_244813135921')value=record(item.extra)?item.extra.replyText:'';
       else if(kind==='voice')value=record(item.extra)?item.extra.transcription:'';
     }
     return {row:index+1,sender:unknown?'':sender,text:typeof value==='string'?body(value):'',
-      stamp:timestamp(item.createTime??item.datetime),own:null,session:'',
-      unknown_sender:unknown,unsupported_media:!unknown&&!['text','type_244813135921','voice'].includes(kind),
+      stamp:timestamp(item.createTime??item.datetime),own:null,session:clean(pick(item,['talker','session','会话'])),
+      unknown_sender:unknown,system_message:system,
+      unsupported_media:!unknown&&!system&&!['text','type_244813135921','voice'].includes(kind),
       wetrace:true};
   });
 }
@@ -260,8 +263,10 @@ function parseHTML(text){
  * the authoritative sender is the 'date | nickname' line in '.meta'.
  */
 function parseWeiJiNodes(source,startRow=0){
-  const results=[],stack=[];let current=null,ordinal=startRow;
-  const tokens=/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z][^>]*>|[^<]+|</gu;
+  const results=[],stack=[];let current=null,ordinal=startRow,skipTag=null,skipDepth=0;
+  const tokens=/<!--[\s\S]*?-->|<![^>]*>|<\/?[a-zA-Z](?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+|</gu;
+  const ignored=new Set(['script','style','head','template','iframe','object','svg']);
+  const rawText=new Set(['script','style','iframe']);
   function pushText(value){
     if(!current)return;
     const field=stack.at(-1)?.field;
@@ -279,14 +284,24 @@ function parseWeiJiNodes(source,startRow=0){
     const sender=clean(m[2]||''),unknown=sender==='未知',system=current.isSystem||!sender;
     // Quotes are intentionally not included: quoted text belongs to the
     // original speaker, and must not be attributed to the person replying.
-    const text=(system||unknown||current.unsupportedMedia)?'':body(current.content);
+    const content=body(current.content);
+    const unsupportedMedia=current.unsupportedMedia||(!content&&current.hasMediaTag);
+    const text=(system||unknown||unsupportedMedia)?'':content;
     results.push({row:ordinal,sender,text,stamp:timestamp(m[1]),own:null,session:'',
-      unknown_sender:unknown,system_message:system,unsupported_media:current.unsupportedMedia});
+      unknown_sender:unknown,system_message:system,unsupported_media:unsupportedMedia,weiji:true});
     current=null;
   }
   let token;
   while((token=tokens.exec(source))){
     const t=token[0];
+    if(skipTag){
+      const tag=(/^<\/?\s*([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();
+      if(tag===skipTag){
+        if(t.startsWith('</')){if(--skipDepth===0)skipTag=null;}
+        else if(!rawText.has(skipTag)&&!t.endsWith('/>'))skipDepth++;
+      }
+      continue;
+    }
     if(t.startsWith('<!--')||t.startsWith('<!'))continue;
     if(t.startsWith('</')){
       const tag=(/^<\/\s*([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();
@@ -294,38 +309,51 @@ function parseWeiJiNodes(source,startRow=0){
       if(ix<0)continue;
       const removed=stack.splice(ix);
       for(const frame of removed.reverse())if(frame.messageRoot)finish();
-    }else if(t[0]==='<'){
+    }else if(t[0]==='<'&&t!=='<'){
       if(t.length>LIMITS.max_message_chars+4096)throw new Error('微迹 HTML 标签过长，请拆分后导入。');
       const tag=(/^<([\w:-]+)/u.exec(t)?.[1]||'').toLowerCase();
+      if(ignored.has(tag)){if(!t.endsWith('/>')){skipTag=tag;skipDepth=1;}continue;}
       const a=attrs(t),classes=(a.class||'').split(/\s+/u);
-      let field=stack.at(-1)?.field||null,messageRoot=false;
-      if(tag==='div'&&classes.includes('msg')){
+      const parent=stack.at(-1);
+      const blocked=Boolean(parent?.blocked||classes.includes('quote-block')||classes.includes('quote-content'));
+      let field=blocked?null:parent?.field||null,messageRoot=false;
+      if(!blocked&&tag==='div'&&classes.includes('msg')){
         if(current)throw new Error('微迹 HTML 消息发生异常嵌套。');
-        current={meta:'',content:'',isSystem:classes.includes('system'),unsupportedMedia:false};
+        current={meta:'',content:'',isSystem:classes.includes('system'),unsupportedMedia:false,hasMediaTag:false,isVoice:false};
         messageRoot=true;field=null;
-      }else if(current){
+      }else if(current&&!blocked){
         if(classes.includes('meta'))field='meta';
         else if(classes.includes('bubble')){
-          field='content';
+          current.isVoice=classes.includes('bubble-voice');
+          field=current.isVoice?null:'content';
           if(classes.some(c=>['bubble-media','bubble-file','bubble-voip'].includes(c)))current.unsupportedMedia=true;
         }
-        else if(classes.includes('quote-block')||classes.includes('quote-content'))field=null;
+        else if(current.isVoice&&classes.includes('voice-text'))field='content';
+        if(classes.includes('media-tag')){current.hasMediaTag=true;current.unsupportedMedia=true;}
+        if(classes.includes('note-text'))current.unsupportedMedia=true;
       }
-      if(!['img','br','input','meta','link','hr','source','wbr'].includes(tag)&&!t.endsWith('/>'))
-        stack.push({tag,field,messageRoot});
+      if(!['img','br','input','meta','link','hr','source','wbr'].includes(tag)&&!t.endsWith('/>')){
+        stack.push({tag,field,messageRoot,blocked});
+        if(stack.length>128)throw new Error('微迹 HTML 嵌套过深，请导出 JSON 或 TXT 后导入。');
+      }
       else if(messageRoot)finish();
       if(tag==='br')pushText('\n');
     }else pushText(t);
   }
-  for(const frame of stack.reverse())if(frame.messageRoot)finish();
+  if(current||skipTag)throw new Error('微迹 HTML 消息结构不完整，请重新导出完整文件。');
   return results;
 }
+const WEIJI_TITLE=/<title\b[^>]*>[^<]{0,256}微迹导出\s*<\/title\s*>/iu;
 function parseWeiJiHTML(text){
-  if(!/<title>[^<]{0,256}微迹导出<\/title>/u.test(text.slice(0,4096)))
+  if(!WEIJI_TITLE.test(text.slice(0,4096)))
     throw new Error('不是可识别的微迹导出文件。');
-  const main=/<main\s+id=["']chatMessages["']\s*>/u.exec(text);
+  const mainPattern=/<main\b(?:"[^"]*"|'[^']*'|[^'">])*>/giu;
+  let main;
+  while((main=mainPattern.exec(text))&&attrs(main[0]).id!=='chatMessages'){}
   if(!main)throw new Error('微迹导出缺少 chatMessages 节点。');
-  const start=main.index+main[0].length,end=text.indexOf('</main>',start);
+  const start=main.index+main[0].length,closePattern=/<\/main\s*>/giu;
+  closePattern.lastIndex=start;
+  const close=closePattern.exec(text),end=close?.index??-1;
   if(end<0)throw new Error('微迹导出未正确关闭消息区域。');
   const first=parseWeiJiNodes(text.slice(start,end));
   // Parse only the known JSON literal. Do not evaluate or run HTML scripts.
@@ -337,10 +365,16 @@ function parseWeiJiHTML(text){
   if(!Array.isArray(pending)||pending.length+first.length>LIMITS.max_messages||
      pending.some(value=>typeof value!=='string'||value.length>LIMITS.max_message_chars+4096))
     throw new Error('微迹后续消息内容或数量不符合安全限制。');
-  const rest=parseWeiJiNodes(pending.join(''),first.length);
-  if(rest.length!==pending.length)throw new Error('微迹后续消息数量不一致，可能存在截断或无法解析的消息。');
-  const records=first.concat(rest);
-  const declared=/<p>\s*私聊\s*[|｜]\s*(\d+)\s*条消息\s*<\/p>/u.exec(text.slice(0,start));
+  // Each pending item is one message. Parse separately so a malformed fragment
+  // cannot open a tag in one record and consume another, or require a joined
+  // second full-size copy of the export.
+  const records=first;
+  for(let index=0;index<pending.length;index++){
+    const rows=parseWeiJiNodes(pending[index],records.length);
+    if(rows.length!==1)throw new Error('微迹后续消息数量不一致，可能存在截断或无法解析的消息。');
+    records.push(rows[0]);pending[index]=null;
+  }
+  const declared=/<p\b[^>]*>\s*私聊\s*[|｜]\s*(\d+)\s*条消息\s*<\/p\s*>/iu.exec(text.slice(0,start));
   if(declared&&Number(declared[1])!==records.length)
     throw new Error('微迹导出标称 '+declared[1]+' 条消息，但实际只解析到 '+records.length+' 条；已停止分析，避免遗漏。');
   return records;
@@ -350,7 +384,7 @@ export function parseRecords(text,format='txt'){
   const fmt=format.toLowerCase()==='htm'?'html':format.toLowerCase();
   const parser={txt:parseTXT,csv:parseCSV,json:parseJSON,html:parseHTML}[fmt];
   if(!parser)throw new Error('请选择 TXT、CSV、JSON 或 HTML。');
-  const records=fmt==='html'&&/<title>[^<]{0,256}微迹导出<\/title>/u.test(text.slice(0,4096))
+  const records=fmt==='html'&&WEIJI_TITLE.test(text.slice(0,4096))
     ? parseWeiJiHTML(text) : parser(text);
   checkSize(records);
   const sessions=new Set(records.map(r=>r.session).filter(Boolean));if(sessions.size>1)throw new Error('请导入同一个双人私聊会话。');
@@ -370,9 +404,20 @@ export function inspectRecords(records,format='txt'){
   if(missing.length)warnings.push('有 '+missing.length+' 条消息既没有发送者字段，也没有可辨认的发送方向；仅填写聊天昵称不能自动恢复归属。');
   else if(!self&&!has_direction)warnings.push('请明确选择哪位发送者是你，不会把第一位自动当作本人。');
   if(records.some(r=>r.wetrace))warnings.push('Wetrace 原始 isSelf 字段可能全部为 false；已使用每条消息 senderName 识别发言人。请确认哪个昵称是你。引用回复仅保留 replyText。');
-  const unknown_sender_count=records.filter(r=>r.unknown_sender).length;
-  const unsupported_media_count=records.filter(r=>r.unsupported_media).length;
+  if(records.some(r=>r.weiji))warnings.push('这类 HTML 可能把部分系统提示或分享卡片显示成普通文字。建议优先上传同目录的 JSON 或整个 ZIP，以便更准确地过滤消息类型。');
+  // Mutually exclusive exclusion counts; these add up to ignored_records.
+  // An unknown sender takes precedence even when that row is also a system
+  // notification. Do not count known system messages as unsupported media.
+  let unknown_sender_count=0,system_message_count=0,unsupported_media_count=0,empty_text_count=0;
+  for(const r of records){
+    if(r.text)continue;
+    if(r.unknown_sender)unknown_sender_count++;
+    else if(r.system_message)system_message_count++;
+    else if(r.unsupported_media)unsupported_media_count++;
+    else empty_text_count++;
+  }
   if(unknown_sender_count)warnings.push('有 '+unknown_sender_count+' 条发送者为“未知”的消息已排除，避免错误地将其归到任意一方。');
+  if(system_message_count)warnings.push('有 '+system_message_count+' 条系统消息未参与画像分析。');
   if(unsupported_media_count)warnings.push('有 '+unsupported_media_count+' 条无可用文本的图片、文件或通话消息未参与画像分析。');
   if(format==='html'){
     warnings.push('HTML 的来源位置表示消息元素序号。');
@@ -380,7 +425,8 @@ export function inspectRecords(records,format='txt'){
     else if(!names.length&&has_direction)warnings.push('已从 HTML 发送方向标记识别两侧。请在预览页逐条核对，尤其是左右气泡样式。');
   }
   return {speakers:names,has_direction,suggested_self_name:self,suggested_partner_name:other,message_count:active.length,
-    unattributed_count:missing.length,unknown_sender_count,unsupported_media_count,direction_counts,warnings};
+    source_record_count:records.length,ignored_records:records.length-active.length,
+    unattributed_count:missing.length,unknown_sender_count,system_message_count,unsupported_media_count,empty_text_count,direction_counts,warnings};
 }
 export async function normalizeRecords(records,format,{self_name='我',partner_name='',onProgress=()=>{},cancelled=()=>false}={}){
   const inspection=inspectRecords(records,format),names=inspection.speakers,directions=new Map();

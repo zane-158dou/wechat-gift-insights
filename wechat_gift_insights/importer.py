@@ -8,13 +8,17 @@ from io import StringIO
 import json
 from pathlib import Path
 import re
+import struct
 import unicodedata
+import zipfile
 
 
 CHINA_TIME = timezone(timedelta(hours=8))
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_MESSAGES = 60_000
 MAX_MESSAGE_CHARS = 256_000
+MAX_ZIP_BYTES = 512 * 1024 * 1024
+MAX_ZIP_CHAT_BYTES = 32 * 1024 * 1024
 ROLES = ("self", "partner")
 FORMAT = "wechat-gift-insights"
 STAMP = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
@@ -99,6 +103,7 @@ class Record:
     text: str
     stamp: object = None
     own: bool | None = None
+    export_kind: str = ""
 
 
 def parse_timestamp(value: object) -> datetime | None:
@@ -240,7 +245,54 @@ def _csv_records(text: str) -> list[Record]:
     return records
 
 
+def _is_wetrace(document: object) -> bool:
+    return (isinstance(document, dict) and isinstance(document.get("messages"), list)
+            and type(document.get("messageCount")) is int
+            and isinstance(document.get("exportedAt"), str)
+            and bool(document["messages"]) and isinstance(document["messages"][0], dict)
+            and isinstance(document["messages"][0].get("typeName"), str)
+            and "senderName" in document["messages"][0])
+
+
+def _wetrace_records(document: dict) -> tuple[list[Record], set[str]]:
+    rows = document["messages"]
+    if document["messageCount"] != len(rows):
+        raise ValueError("Wetrace 导出消息数量与清单不一致，请重新导出完整 JSON。")
+    if len(rows) > MAX_MESSAGES:
+        raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
+    if _group(document) or re.search(r"group|chatroom|群聊", str(document.get("type", "")), re.I):
+        raise ValueError("只支持双人私聊，请按会话重新导出。")
+    records, names, sessions = [], set(), set()
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError("Wetrace 消息内容无效。")
+        if _group(row):
+            raise ValueError("只支持双人私聊，请按会话重新导出。")
+        sessions.add(_string(_first(row, SESSION_KEYS)))
+        sender = _string(row.get("senderName"))
+        extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
+        kind, value = row.get("typeName"), ""
+        if sender and sender != "未知":
+            names.add(sender)
+            if kind == "text":
+                value = row.get("content")
+            elif kind == "type_244813135921":
+                value = extra.get("replyText")
+            elif kind == "voice":
+                value = extra.get("transcription")
+        else:
+            sender = ""
+        # Several Wetrace exports mark BOTH senders isSelf=false. Require the
+        # user's explicit name mapping; never infer ownership from file order.
+        stamp = row.get("createTime") or row.get("datetime")
+        records.append(Record(number, sender, _body(value), stamp, None, "wetrace"))
+    _one_session(sessions)
+    return records, names
+
+
 def _json_records(document: object) -> tuple[list[Record], set[str]]:
+    if _is_wetrace(document):
+        return _wetrace_records(document)
     meta = document if isinstance(document, dict) else {}
     session = meta.get("session")
     if _group(meta) or (isinstance(session, dict) and _group(session)):
@@ -377,6 +429,89 @@ def _html_table(node: _HTMLNode) -> list[dict]:
     return result
 
 
+def _weiji_nodes(source: str, start_row: int = 0) -> list[Record]:
+    parser = _ChatHTMLParser()
+    parser.feed(source)
+    parser.close()
+    if len(parser.stack) != 1:
+        raise ValueError("微迹 HTML 消息结构不完整，请重新导出完整文件。")
+    quotes = {"quote-block", "quote-content"}
+    result = []
+
+    def visible_nodes(node):
+        for child in node.children:
+            if (isinstance(child, _HTMLNode) and child.tag not in _HTML_IGNORED
+                    and not _classes(child) & quotes):
+                yield child
+                yield from visible_nodes(child)
+
+    def collect(node):
+        if node.tag in _HTML_IGNORED or _classes(node) & quotes:
+            return
+        if node.tag == "div" and "msg" in _classes(node):
+            children = list(visible_nodes(node))
+            if any(child.tag == "div" and "msg" in _classes(child) for child in children):
+                raise ValueError("微迹 HTML 消息发生异常嵌套。")
+            metas = [child for child in children if "meta" in _classes(child)]
+            bubbles = [child for child in children if "bubble" in _classes(child)]
+            if len(metas) != 1 or len(bubbles) > 1:
+                raise ValueError("微迹导出缺少明确的时间与发言人信息。")
+            meta = _node_text(metas[0], quotes).strip()
+            match = re.fullmatch(r"(\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d)(?:\s*[|｜]\s*(.*))?", meta)
+            if not match:
+                raise ValueError("微迹导出缺少可识别的时间与发言人信息。")
+            sender = (match[2] or "").strip()
+            unsupported = any(_classes(child) & {"bubble-media", "bubble-file", "bubble-voip", "media-tag", "note-text"}
+                              for child in children)
+            voices = [child for child in children if "voice-text" in _classes(child)]
+            content = _node_text(voices[0], quotes) if len(voices) == 1 else _node_text(bubbles[0], quotes) if bubbles else ""
+            if len(content) > MAX_MESSAGE_CHARS:
+                raise ValueError("单条消息超过 256,000 字符，请拆分后导入。")
+            text = "" if not sender or sender == "未知" or "system" in _classes(node) or unsupported else _body(content)
+            result.append(Record(start_row + len(result) + 1, sender, text, match[1], None, "weiji"))
+            if start_row + len(result) > MAX_MESSAGES:
+                raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
+            return
+        for child in node.children:
+            if isinstance(child, _HTMLNode):
+                collect(child)
+
+    collect(parser.root)
+    return result
+
+
+def _weiji_html_records(text: str) -> list[Record]:
+    main = re.search(r'''<main\b(?=[^>]*\bid\s*=\s*["']chatMessages["'])[^>]*>''', text, re.I)
+    if not main:
+        raise ValueError("微迹导出缺少 chatMessages 节点。")
+    closing = re.search(r"</main\s*>", text[main.end():], re.I)
+    if not closing:
+        raise ValueError("微迹导出未正确关闭消息区域。")
+    end = main.end() + closing.start()
+    result = _weiji_nodes(text[main.end():end])
+    # Read a known JSON literal only. HTML scripts are never executed.
+    pending_match = re.search(r"\bconst\s+pending\s*=\s*", text[end:])
+    if not pending_match:
+        raise ValueError("微迹导出中的后续消息数组不可识别，请重新导出完整文件。")
+    try:
+        pending, _ = json.JSONDecoder().raw_decode(text, end + pending_match.end())
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("微迹导出中的后续消息数据格式不正确。") from exc
+    if not isinstance(pending, list) or len(pending) + len(result) > MAX_MESSAGES:
+        raise ValueError("微迹后续消息数量不符合限制，请按日期拆分。")
+    for fragment in pending:
+        if not isinstance(fragment, str) or len(fragment) > MAX_MESSAGE_CHARS + 4096:
+            raise ValueError("微迹后续消息内容不符合限制。")
+        chunk = _weiji_nodes(fragment, len(result))
+        if len(chunk) != 1:
+            raise ValueError("微迹后续消息数量不一致，可能存在截断。")
+        result.extend(chunk)
+    declared = re.search(r"<p\b[^>]*>\s*私聊\s*[|｜]\s*(\d+)\s*条消息\s*</p\s*>", text[:main.start()], re.I)
+    if declared and int(declared[1]) != len(result):
+        raise ValueError("微迹导出标称数量与实际消息数量不一致，已停止分析，避免遗漏。")
+    return result
+
+
 def _html_records(text: str) -> list[Record]:
     """Read a documented HTML subset, not arbitrary WeChat export scripts.
 
@@ -386,6 +521,8 @@ def _html_records(text: str) -> list[Record]:
     HTML ``source_row`` is the 1-based message-element ordinal, so minified HTML
     keeps unique references. It is not a physical source line number.
     """
+    if re.search(r"<title\b[^>]*>[^<]{0,256}微迹导出\s*</title\s*>", text[:4096], re.I):
+        return _weiji_html_records(text)
     parser = _ChatHTMLParser()
     try:
         parser.feed(text)
@@ -557,18 +694,23 @@ def inspect_chat(text: str, input_format="txt") -> dict:
         suggested_partner = next((name for name in speakers if name != suggested_self), None)
     has_direction = all(record.own is not None or record.sender in directions for record in candidates)
     warnings = []
+    if any(record.export_kind == "wetrace" for record in records):
+        warnings.append("Wetrace 按原始昵称识别双方，不采用可能错误的 isSelf 标记；请确认哪位是你。")
     if not has_direction:
         warnings.append("请确认哪位是你；昵称排列顺序不代表本人或对方。")
     if not all(parse_timestamp(record.stamp) for record in candidates):
         warnings.append("部分消息没有可识别的时间，将保留输入顺序，不推断时间先后。")
     if input_format == "html":
         warnings.append("HTML 的来源位置为消息元素序号，不是文件行号；脚本和外部资源不会加载。")
+        if any(record.export_kind == "weiji" for record in records):
+            warnings.append("微迹 HTML 缺少部分原始消息类型，普通显示文字可能包含系统提示；优先导入同目录 JSON 或 ZIP。")
     ignored = len(records) - len(candidates)
     if ignored:
         warnings.append(f"将跳过 {ignored} 条非文本或空消息。")
     return {"speakers": speakers, "has_direction": has_direction,
             "suggested_self_name": suggested_self, "suggested_partner_name": suggested_partner,
-            "message_count": len(candidates), "warnings": warnings}
+            "message_count": len(candidates), "source_count": len(records),
+            "ignored_count": ignored, "warnings": warnings}
 
 
 def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=None) -> Conversation:
@@ -606,12 +748,70 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
 
 def load_chat(path: str | Path, **names) -> Conversation:
     file = Path(path)
+    if file.suffix.lower() == ".zip":
+        return _load_wetrace_zip(file, names)
     with file.open("rb") as stream:
         content = stream.read(MAX_INPUT_BYTES + 1)
     if len(content) > MAX_INPUT_BYTES:
         raise ValueError("聊天文件超过 64 MiB，请按日期拆分。")
     text = decode_chat_bytes(content)
     return parse_chat(text, file.suffix.lower().removeprefix("."), **names)
+
+
+def _load_wetrace_zip(file: Path, names: dict) -> Conversation:
+    if file.stat().st_size > MAX_ZIP_BYTES:
+        raise ValueError("ZIP 超过 512 MiB，请先解压并选择 chats 目录中的单个聊天 JSON。")
+    # Bound the directory before ZipFile creates an object for every member.
+    size = file.stat().st_size
+    with file.open("rb") as stream:
+        stream.seek(max(0, size - 65_557))
+        tail = stream.read(65_557)
+    end = len(tail)
+    while True:
+        position = tail.rfind(b"PK\x05\x06", 0, end)
+        if position < 0:
+            raise ValueError("ZIP 目录不完整，请重新导出。")
+        if len(tail) - position >= 22:
+            fields = struct.unpack_from("<4s4H2IH", tail, position)
+            if position + 22 + fields[-1] == len(tail):
+                break
+        end = position
+    _, disk, central_disk, disk_entries, entries_count, central_bytes, central_start, _ = fields
+    eocd_offset = size - len(tail) + position
+    if eocd_offset >= 20:
+        with file.open("rb") as stream:
+            stream.seek(eocd_offset - 20)
+            if stream.read(4) == b"PK\x06\x07":
+                raise ValueError("ZIP64 格式不支持，请直接选择聊天 JSON。")
+    if (disk or central_disk or disk_entries != entries_count
+            or entries_count > 10_000 or central_bytes > 4 * 1024 * 1024
+            or central_start + central_bytes > size - len(tail) + position):
+        raise ValueError("ZIP 目录过大、分卷或 ZIP64 格式不支持，请直接选择聊天 JSON。")
+    try:
+        with zipfile.ZipFile(file) as archive:
+            entries = archive.infolist()
+            if len(entries) > 10_000:
+                raise ValueError("ZIP 文件条目过多，请先解压并选择单个聊天 JSON。")
+            chats = [entry for entry in entries
+                     if re.search(r"(?:^|/)chats/[^/]+\.json$", entry.filename, re.I)]
+            if len(chats) != 1:
+                raise ValueError("ZIP 需恰好包含一个 chats/*.json；多个聊天请分别选择 JSON 导入。")
+            selected = chats[0]
+            if (selected.flag_bits & 1 or selected.compress_type not in
+                    (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                raise ValueError("不支持此 ZIP 的加密或压缩方式，请先解压聊天 JSON。")
+            if (selected.file_size > MAX_ZIP_CHAT_BYTES
+                    or selected.compress_size > MAX_ZIP_CHAT_BYTES + 1024 * 1024):
+                raise ValueError("ZIP 内聊天 JSON 超过 32 MiB，请按日期拆分。")
+            # ZipExtFile validates CRC and reads only this member; media files
+            # are never extracted. Bound the actual decompressed stream too.
+            with archive.open(selected) as stream:
+                content = stream.read(MAX_ZIP_CHAT_BYTES + 1)
+            if len(content) > MAX_ZIP_CHAT_BYTES or len(content) != selected.file_size:
+                raise ValueError("ZIP 聊天内容大小不符或超过 32 MiB。")
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError) as exc:
+        raise ValueError("ZIP 内容损坏或格式不支持，请重新导出或直接选择聊天 JSON。") from exc
+    return parse_chat(decode_chat_bytes(content), "json", **names)
 
 
 def decode_chat_bytes(content: bytes) -> str:

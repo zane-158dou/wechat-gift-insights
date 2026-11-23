@@ -265,7 +265,7 @@ const state = {
   worker: null, requestSequence: 0, pending: new Map(), mutationQueue: Promise.resolve(),
   messageEdits: new Map(), messageEditTimer: null,
   plan: "free", custom: { provider: "qwen", model: "qwen-plus", apiKey: "" },
-  localEngine: null, localEnginePromise: null, modelRun: null, partialReport: null,
+  localEngine: null, localEnginePromise: null, modelRun: null, partialReport: null, freeModelIssue: null,
 };
 
 function node(tag, attributes = {}, ...children) {
@@ -393,21 +393,28 @@ async function busy(title, description, action, retry = null) {
   $(".site-shell").inert = true; show("#busy-overlay"); $("#cancel-task").focus();
   try { await action(controller.signal, generation); return true; }
   catch (error) {
+    if (generation !== state.generation) return false;
     if (error.name === "AbortError") toast("已取消本次任务。当前文件与已完成的分析可以继续使用。");
     else notify(error.message || "暂时没有完成，请重试。", true, retry);
     return false;
   } finally {
-    if (state.activeController === controller) state.activeController = null;
-    state.busy = false; show("#busy-overlay", false); $(".site-shell").inert = false;
-    if (focused?.isConnected && !focused.closest(".hidden")) focused.focus({ preventScroll: true });
+    if (state.activeController === controller) {
+      state.activeController = null; state.busy = false;
+      show("#busy-overlay", false); $(".site-shell").inert = false;
+      if (focused?.isConnected && !focused.closest(".hidden")) focused.focus({ preventScroll: true });
+    }
   }
+}
+function disposeLocalEngine() {
+  const engine = state.localEngine;
+  state.localEngine = null; state.localEnginePromise = null;
+  if (engine) { engine.interrupt?.(); Promise.resolve(engine.dispose?.()).catch(() => {}); }
 }
 function cancelTask() {
   const wasParsing = [...state.pending.values()].some(request => request.type === "inspect");
   state.activeController?.abort();
   if (wasParsing) { resetWorker(); invalidatePreview(false); }
-  if (state.localEngine) { state.localEngine.interrupt?.(); Promise.resolve(state.localEngine.dispose?.()).catch(() => {}); }
-  state.localEngine = null;
+  disposeLocalEngine();
 }
 function setStep(step, scroll = true) {
   if (step > 1 && !state.sourceReport) return;
@@ -431,8 +438,13 @@ function invalidateAnalysis() {
   $$(".step[data-step]").forEach(button => { if (Number(button.dataset.step) > 1) button.disabled = true; });
 }
 function invalidatePreview(sourceChanged = true) {
+  state.generation++;
   state.conversation = null; state.preview = null; state.page = 0; state.previewVersion++;
-  if (sourceChanged) { state.sourceRevision++; state.inspectedRevision = -1; }
+  state.messageEdits.clear(); clearTimeout(state.messageEditTimer); state.mutationQueue = Promise.resolve();
+  if (sourceChanged) {
+    state.sourceRevision++; resetWorker(); disposeLocalEngine();
+    show("#import-diagnostics", false); replace("#sender-choice-buttons");
+  }
   show("#preview-section", false); invalidateAnalysis(); updateInputCount();
 }
 function invalidateGifts() { state.latestReport = null; show("#gift-results", false); show("#gift-empty"); $("#recommend-button").textContent = "更新礼物建议"; }
@@ -444,6 +456,41 @@ function fileMode(enabled) {
   show("#file-summary", enabled); $("#chat-text").disabled = enabled; $("#input-format").disabled = enabled;
   $("#chat-text").classList.toggle("file-mode", enabled);
   $("#chat-text").placeholder = enabled ? "文件内容保留在后台，预览时每页仅显示 30 条。无需把整份记录放进文本框。" : "我：周末想做些什么？\n对方：最近想买一台便携磨豆机。\n对方：家里已经有手冲壶啦。";
+}
+function uploadCaption() {
+  const textLimit = Math.round((state.config?.limits?.max_input_bytes || 32 * 1048576) / 1048576);
+  return `TXT · CSV · JSON · HTML（≤${textLimit} MiB） · Wetrace ZIP（≤512 MiB，仅读取聊天 JSON）`;
+}
+function resetUploadCaption() {
+  $("#upload-title").textContent = "点击选择文件，或拖到这里";
+  $("#upload-caption").textContent = uploadCaption();
+}
+function renderSenderChoices() {
+  const names = list(state.inspected?.speakers).map(item => typeof item === "string" ? item : item.name || item.sender).filter(Boolean);
+  const own = $("#self-name").value.trim();
+  replace("#sender-choice-buttons", ...names.slice(0, 12).map(name => node("button", {
+    type: "button", class: `sender-choice${own === name ? " selected" : ""}`, "aria-pressed": own === name ? "true" : "false", text: `我是 ${name}`,
+    onclick: () => {
+      $("#self-name").value = name;
+      if (names.length === 2) $("#partner-name").value = names.find(other => other !== name);
+      invalidatePreview(false); renderSenderChoices();
+      $("#identity-hint").textContent = `已选择“${name}”是你。请在预览中再次核对双方发言。`;
+    },
+  })));
+}
+function renderImportDiagnostics(data) {
+  const candidate = Number(data.message_count || 0);
+  const source = Number(data.source_record_count || candidate);
+  const exclusions = [
+    [data.unknown_sender_count, "无法确认发送者"], [data.system_message_count, "系统消息"],
+    [data.unsupported_media_count, "图片、文件等无可用文本的消息"], [data.empty_text_count, "空白或无有效正文"],
+  ].filter(([count]) => Number(count) > 0);
+  const skipped = Number(data.ignored_records || 0);
+  replace("#import-diagnostics", node("strong", { text: `原始记录 ${source.toLocaleString("zh-CN")} 条 · 候选文本 ${candidate.toLocaleString("zh-CN")} 条` }),
+    skipped ? node("p", { text: `已跳过 ${skipped.toLocaleString("zh-CN")} 条：${exclusions.map(([count, reason]) => `${reason} ${Number(count).toLocaleString("zh-CN")} 条`).join("；") || "未包含可分析的正文"}。` }) : null,
+    node("p", { text: "请先选择“哪一边是你”。预览页会显示最终保留条数，只有保留的内容参与分析。" }),
+    list(data.warnings).length ? node("details", {}, node("summary", { text: "查看导入说明" }), ...data.warnings.map(warning => node("p", { text: warning }))) : null);
+  show("#import-diagnostics");
 }
 function applyInspection(data, announce) {
   state.inspected = data; state.inspectedRevision = state.sourceRevision;
@@ -461,7 +508,7 @@ function applyInspection(data, announce) {
     : data.has_direction ? "检测到发送方向标记。请在预览中确认左右归属。"
     : speakers.length ? `识别到：${speakers.join("、")}。请选择你在原文中的昵称。`
     : "未识别到发言人字段，请使用包含发送者信息的聊天导出文件。";
-  $("#identity-hint").textContent = hint; updateInputCount();
+  $("#identity-hint").textContent = hint; renderSenderChoices(); renderImportDiagnostics(data); updateInputCount();
   if (announce) notify(`${hint} 共 ${Number(data.message_count || 0).toLocaleString("zh-CN")} 条候选消息。${list(data.warnings).join(" ")}`);
 }
 async function inspect(signal, announce = true) {
@@ -493,11 +540,12 @@ async function importFile(file) {
   $("#file-summary-name").textContent = file.name;
   $("#file-summary-detail").textContent = `${(file.size / 1048576).toFixed(2)} MiB · ${format.toUpperCase()} · 正在后台读取`;
   $("#upload-title").textContent = "更换聊天文件"; $("#upload-caption").textContent = "文件内容不会整份填入页面，长聊天可逐页预览";
-  await busy("正在读取聊天文件", format==='zip'?"仅从 ZIP 内读取 chats/*.json，不处理媒体和联系人文件。":"在独立后台线程识别文件，页面会保持响应。", async signal => {
+  const imported = await busy("正在读取聊天文件", format==='zip'?"仅从 ZIP 内读取聊天记录，不处理媒体和联系人文件。":"在独立后台线程识别文件，页面会保持响应。", async signal => {
     const data = await inspect(signal, false);
     $("#file-summary-detail").textContent = `${(file.size / 1048576).toFixed(2)} MiB · ${Number(data.message_count || 0).toLocaleString("zh-CN")} 条候选消息 · ${format.toUpperCase()}`;
     notify(`已读取 ${file.name}。请确认双方昵称，并勾选双方同意后生成预览。${list(data.warnings).length ? " " + data.warnings.join(" ") : ""}`);
   }, () => importFile(file));
+  if (!imported && state.sourceFile === file) $("#file-summary-detail").textContent = `${(file.size / 1048576).toFixed(2)} MiB · 读取未完成，可重试或更换文件`;
 }
 async function preview() {
   if (!$("#consent").checked) { notify("请先确认双方同意将聊天用于本次分析。", true); $("#consent").focus(); return; }
@@ -517,6 +565,7 @@ function enqueueMutation(type, payload) {
   const task = state.mutationQueue.catch(() => {}).then(async () => {
     if (generation !== state.generation) throw abortError();
     const result = await workerCall(type, payload);
+    if (generation !== state.generation) throw abortError();
     if (result?.summary) state.conversation = result.summary;
     else if (result?.message_count != null) state.conversation = result;
     return result;
@@ -541,7 +590,7 @@ function editMessage(messageId, patch) {
   const old = state.messageEdits.get(messageId) || {};
   state.messageEdits.set(messageId, { ...old, ...patch, message_id: messageId });
   invalidateAnalysis(); clearTimeout(state.messageEditTimer);
-  state.messageEditTimer = setTimeout(() => flushMessageEdits().catch(error => notify(error.message, true)), 300);
+  state.messageEditTimer = setTimeout(() => flushMessageEdits().catch(error => { if (error.name !== "AbortError") notify(error.message, true); }), 300);
 }
 async function loadPage(page) {
   const version = ++state.previewVersion;
@@ -553,7 +602,7 @@ async function loadPage(page) {
     if (version !== state.previewVersion) return;
     state.preview = result; if (result.summary) state.conversation = result.summary;
     renderPreview();
-  } catch (error) { notify(error.message, true); }
+  } catch (error) { if (version === state.previewVersion && error.name !== "AbortError") notify(error.message, true); }
 }
 function renderPreview() {
   if (!state.conversation || !state.preview) return;
@@ -605,16 +654,20 @@ function modelSignature() { return JSON.stringify(modelIdentity()); }
 function refreshModelOptions() {
   const free = state.config?.free || {}, pro = state.config?.pro || {};
   const chosen = state.plan === "pro";
-  const available = chosen ? proAvailable() && Boolean(state.custom.apiKey && state.custom.model) : freeAvailable();
+  const available = chosen ? proAvailable() && Boolean(state.custom.apiKey && state.custom.model) : freeAvailable() && !state.freeModelIssue;
   $("#model-choice-name").textContent = chosen ? "高级版 · 自定义模型" : "免费版 · 默认模型";
-  $("#model-badge").textContent = chosen ? proAvailable() ? state.custom.apiKey ? state.custom.model : "待填写模型密钥" : "尚未获得高级版权限" : !state.config ? "服务状态暂不可用" : free.requires_webgpu && !navigator.gpu ? "此浏览器不支持 WebGPU" : free.available ? free.name || "默认模型已就绪" : "默认模型暂不可用";
+  $("#model-badge").textContent = chosen ? proAvailable() ? state.custom.apiKey ? state.custom.model : "待填写模型密钥" : "尚未获得高级版权限" : available ? free.name || "默认模型可用" : "免费基础分析可用";
   $("#model-badge").className = `tag ${available ? "confirmed" : "neutral"}`;
   const maxBatches = chosen ? pro.max_batches || 12 : free.max_batches || 12;
   const scope = `先扫描全部聊天，再按偏好线索与时间分布精读最多 ${maxBatches} 段。报告会说明模型的实际阅读范围。`;
-  $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !state.config ? "无法读取服务状态。你仍可以导入文件、整理预览，并查看不使用模型的基础线索。" : free.requires_webgpu && !navigator.gpu ? "当前浏览器无法运行免费模型。可换用支持 WebGPU 的浏览器，或选择高级版自定义模型；也可以先预览基础线索。" : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `免费默认模型在你的设备上运行，无需注册或密钥。首次使用需要下载模型，下载速度和分析速度取决于网络与设备。${scope}`;
-  $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : "使用免费模型生成画像";
-  $("#analyze-button").disabled = !state.conversation?.message_count || !available;
+  const fallbackReason = state.freeModelIssue || (!state.config ? "暂时无法读取模型服务状态。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行免费模型。" : "默认模型暂时不可用。");
+  $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 你可以直接生成免费基础报告，整理明确愿望、喜好和忌讳，再继续选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
+  $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : available ? "开始免费模型分析" : "生成免费基础报告";
+  $("#analyze-button").disabled = !state.conversation?.message_count || (chosen && !available);
   $("#rules-preview-button").disabled = !state.conversation?.message_count;
+  show("#rules-preview-button", chosen || available);
+  show("#retry-free-model", !chosen && Boolean(state.freeModelIssue) && freeAvailable());
+  $("#analysis-mode-hint").textContent = chosen || available ? "也可以先整理基础线索，无需等待模型；基础分析不含大模型语义理解。" : "无需配置，也能完成基础报告与选礼。设备支持时可再用模型深入分析。";
   show("#remote-consent-label", Boolean(modelIsRemote()));
   $("#remote-consent-text").textContent = `我同意将保留的脱敏片段发送至${chosen ? list(pro.custom_providers).find(p => p.id === state.custom.provider)?.name || "所选模型服务" : free.name || "默认云端模型"}，用于本次分析。`;
   $("#free-plan-name").textContent = free.name || "默认模型";
@@ -635,8 +688,8 @@ function renderModelDialog() {
   $("#activate-pro").disabled = requiresSignIn;
   $("#pro-signin-note").textContent = state.conversation || state.sourceReport ? "登录会离开此页面。如已生成报告，请先导出；聊天文件需要在登录后重新导入。" : "登录后可在当前账户中验证高级版激活码。";
   $("#activation-note").textContent = pro.payment_configured ? "激活结果以当前账户的服务端权限为准。" : "当前没有在线付款入口。已有激活码可以在这里启用。";
-  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : free.requires_webgpu && !navigator.gpu ? "此浏览器没有可用的 WebGPU 支持，无法运行免费默认模型。可以换一个兼容浏览器，或使用自定义模型。" : `免费模型每轮精读最多 ${free.max_batches || 12} 段聊天；全部记录仍会参与基础线索扫描。`;
-  $("#save-model-settings").disabled = custom ? !proAvailable() : !freeAvailable();
+  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行默认模型。免费基础分析仍可直接使用，报告会明确标注没有调用大模型。" : `免费模型每轮精读最多 ${free.max_batches || 12} 段聊天；全部记录仍会参与基础线索扫描。`;
+  $("#save-model-settings").disabled = custom ? !proAvailable() : false;
 }
 function openModelSettings() {
   $(`input[name="model-plan"][value="${state.plan}"]`).checked = true;
@@ -652,7 +705,7 @@ function saveModelSettings(event) {
     if (!model || !key) { $(model ? "#custom-api-key" : "#custom-model").focus(); toast("请填写模型名称与 API 密钥。"); return; }
     if (!list(state.config?.pro?.custom_providers).some(item => item.id === provider)) { toast("请选择已支持的模型服务。"); return; }
     state.custom = { provider, model, apiKey: key };
-  } else if (!freeAvailable()) { renderModelDialog(); return; }
+  } else { state.freeModelIssue = null; }
   const before = modelSignature(); state.plan = plan;
   if (before !== modelSignature() || state.modelRun?.signature !== modelSignature()) { state.modelRun = null; state.partialReport = null; }
   $("#remote-consent").checked = false; $("#model-settings-dialog").close(); refreshModelOptions();
@@ -669,21 +722,34 @@ async function activatePro() {
   } catch (error) { $("#activation-note").textContent = error.message; }
   finally { button.disabled = Boolean(state.config?.pro?.mode === "licensed" && !state.config?.user?.signed_in); }
 }
+function loadDefaultRuntime() { return import("/model-runtime.mjs"); }
 async function localEngine(signal) {
-  if (state.localEngine) return state.localEngine;
+  checkAbort(signal);
+  if (state.localEngine && !state.localEngine.disposed) return state.localEngine;
+  state.localEngine = null;
+  const generation = state.generation;
   progress("正在准备免费默认模型", "首次使用需要下载模型文件。下载不包含聊天记录；模型文件可由浏览器缓存。");
   if (!state.localEnginePromise) {
-    state.localEnginePromise = import("/model-runtime.mjs").then(runtime => runtime.createDefaultEngine({
+    let pending;
+    pending = loadDefaultRuntime().then(runtime => {
+      checkAbort(signal);
+      if (generation !== state.generation) throw abortError();
+      return runtime.createDefaultEngine({
       signal,
       onProgress: update => {
-        if (signal.aborted) return;
+        if (signal.aborted || generation !== state.generation || state.localEnginePromise !== pending) return;
         const ratio = typeof update === "number" ? update : update?.progress;
         progress("正在下载与初始化免费模型", typeof update === "string" ? update : update?.text || update?.message || "首次准备可能需要几分钟。", Number.isFinite(ratio) ? ratio : null, 1);
       },
-    })).then(engine => { state.localEngine = engine; return engine; }).finally(() => { state.localEnginePromise = null; });
+    });
+    }).then(async engine => {
+      if (signal.aborted || generation !== state.generation || state.localEnginePromise !== pending) { await engine.dispose?.(); throw abortError(); }
+      state.localEngine = engine; return engine;
+    }).finally(() => { if (state.localEnginePromise === pending) state.localEnginePromise = null; });
+    state.localEnginePromise = pending;
   }
   const engine = await state.localEnginePromise;
-  if (signal.aborted) { await engine.dispose?.(); state.localEngine = null; throw abortError(); }
+  if (signal.aborted || generation !== state.generation) { await engine.dispose?.(); if (state.localEngine === engine) state.localEngine = null; throw abortError(); }
   return engine;
 }
 function parseModelJSON(raw) {
@@ -727,7 +793,7 @@ function renderResume() {
   const canResume = Boolean(run && !run.finished && run.signature === modelSignature());
   show("#resume-analysis", canResume && Boolean(state.conversation));
   show("#report-retry", canResume && Boolean(state.sourceReport));
-  const detail = run ? `${run.completed || 0} 个片段已完成模型处理${run.failedCursors.length ? `，${run.failedCursors.length} 个片段需重试` : ""}。已完成的线索会保留，可继续剩余分析。${run.lastError ? ` 最近一次未完成的原因：${run.lastError}` : ""}` : "";
+  const detail = run ? `${run.completed || 0} 个片段已完成模型处理${run.failedCursors.length ? `，${run.failedCursors.length} 个片段需重试` : ""}。${run.completed ? "已核验的模型线索与基础线索均已保留。" : "基础线索已整理好；目前没有成功完成的大模型结果。"}你可以重试，也可以确认当前线索后继续选礼。${run.lastError ? ` 原因：${run.lastError}` : ""}` : "";
   $("#resume-description").textContent = detail; $("#report-retry-copy").textContent = detail;
   $("#view-partial-button").disabled = !state.partialReport;
 }
@@ -736,9 +802,10 @@ async function analyze(mode = "model", resume = false) {
   if (!$("#consent").checked) { notify("请先确认双方同意本次分析。", true); return; }
   if (mode === "model") {
     if (state.plan === "pro" && (!proAvailable() || !state.custom.apiKey)) { openModelSettings(); return; }
-    if (state.plan === "free" && !freeAvailable()) { notify("当前无法运行免费模型。可以切换自定义模型，或主动选择基础线索预览。", true); return; }
+    if (state.plan === "free" && !freeAvailable()) { await analyze("rules"); return; }
     if (modelIsRemote() && !$("#remote-consent").checked) { notify("所选模型需要远程处理，请确认允许发送保留的脱敏片段。", true); $("#remote-consent").focus(); return; }
   }
+  if (mode === "model" && state.plan === "free") state.freeModelIssue = null;
   const fresh = !(resume && state.modelRun && state.modelRun.signature === modelSignature());
   await busy(mode === "rules" ? "正在整理基础线索" : "正在生成有依据的双方画像", mode === "rules" ? "在浏览器后台扫描全部保留的聊天，提取明确偏好。此模式不调用 LLM。" : "先扫描全部聊天，再逐段精读重点线索，最后核对原话证据。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
@@ -803,17 +870,20 @@ async function analyze(mode = "model", resume = false) {
       interrupted = true;
       if (error.name === "AbortError" || signal.aborted) throw abortError();
       run.lastError = safeModelError(error);
-      throw new Error(run.completed ? `模型部分步骤未完成：${run.lastError}。已保留此前核验的线索。` : `模型未完成：${run.lastError}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`);
+      if (state.plan === "free") state.freeModelIssue = run.lastError;
+      throw new Error(run.completed ? `模型部分步骤未完成：${run.lastError.replace(/[。.!！]+$/u, "")}。已保留此前核验的线索。` : `模型未完成：${run.lastError.replace(/[。.!！]+$/u, "")}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`);
     }
     finally {
-      if (generation === state.generation) {
+      if (generation === state.generation && run === state.modelRun) {
         report = await workerCall("finalize-model", { model_name: run.model, provider: run.provider, interrupted: interrupted || Boolean(run.failedCursors.length) || Boolean(synthesisError), synthesis_failed: Boolean(synthesisError) });
-        acceptReport(report, fresh); renderResume();
-        if (!signal.aborted) setStep(2);
+        if (generation === state.generation && run === state.modelRun) {
+          acceptReport(report, fresh); refreshModelOptions();
+          if (!signal.aborted) setStep(2);
+        }
       }
     }
     const missing = run.failedCursors.length;
-    if (!run.completed && missing) notify(`模型未完成：${run.lastError || "尚未取得有效的结构化结果"}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`, true, () => analyze("model", true));
+    if (!run.completed && missing) notify(`模型未完成：${(run.lastError || "尚未取得有效的结构化结果").replace(/[。.!！]+$/u, "")}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`, true, () => analyze("model", true));
     else if (missing || synthesisError) notify(`报告已保留可核验的线索。${missing ? `${missing} 个模型片段未完成。` : ""}${synthesisError ? "画像归纳尚未完成。" : ""}${run.lastError ? ` 原因：${run.lastError}` : ""} 可继续重试。`);
     else notify(`双方画像已生成。模型精读了 ${run.completed} 段聊天；具体覆盖范围见报告。每条偏好都可以查看原话、修改或移除。`);
   }, () => analyze(mode, true));
@@ -908,20 +978,21 @@ function sample(format, load = false) {
 }
 async function importCatalog(file) {
   if (!file || state.busy) return;
+  const generation = state.generation;
   try {
     if (file.size > 4 * 1048576) throw new Error("商品库最大支持 4 MiB，请精简后重新导入。");
     const catalog = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
+    if (generation !== state.generation) return;
     const rows = Array.isArray(catalog) ? catalog : catalog.products;
     if (!Array.isArray(rows)) throw new Error("商品库需要 JSON 商品数组，或包含 products 数组的对象。");
     if (rows.length > 3000) throw new Error("商品库最多支持 3,000 条商品。");
     state.catalog = { products: rows }; $("#catalog-status").textContent = `${file.name} · ${rows.length} 条商品，生成建议时核验字段与链接。`;
     show("#clear-catalog"); invalidateGifts(); toast("商品库已读入本次会话。");
-  } catch (error) { notify(error instanceof SyntaxError ? "商品库 JSON 格式无效，请检查文件。" : error.message, true); }
+  } catch (error) { if (generation === state.generation) notify(error instanceof SyntaxError ? "商品库 JSON 格式无效，请检查文件。" : error.message, true); }
 }
 function clearSession() {
   state.generation++; state.previewVersion++; cancelTask(); resetWorker();
-  if (state.localEngine) Promise.resolve(state.localEngine.dispose?.()).catch(() => {});
-  state.localEngine = null; state.localEnginePromise = null;
+  disposeLocalEngine(); state.freeModelIssue = null;
   state.sourceFile = null; state.sourceFormat = "txt"; state.sourceRevision++;
   state.conversation = null; state.preview = null; state.catalog = null; state.page = 0; state.editor = null;
   state.custom.apiKey = ""; state.plan = "free"; state.messageEdits.clear(); clearTimeout(state.messageEditTimer); state.mutationQueue = Promise.resolve();
@@ -930,8 +1001,7 @@ function clearSession() {
   $("#self-name").value = "我"; $("#self-name").placeholder = ""; $("#partner-name").value = "";
   $("#consent").checked = false; $("#remote-consent").checked = false;
   $("#gift-form").reset(); $("#catalog-file").value = "";
-  $("#upload-title").textContent = "点击选择文件，或拖到这里";
-  $("#upload-caption").textContent = `TXT · CSV · JSON · HTML / 最大 ${Math.round((state.config?.limits?.max_input_bytes || 32 * 1048576) / 1048576)} MiB`;
+  resetUploadCaption(); show("#import-diagnostics", false); replace("#sender-choice-buttons");
   $("#identity-hint").textContent = "导出自带发送方向时，会先按文件中的标记识别。";
   $("#catalog-status").textContent = "尚未添加商品库。";
   show("#clear-catalog", false); show("#festival-field", false);
@@ -957,14 +1027,14 @@ function bindEvents() {
   $("#self-name").addEventListener("change", () => {
     const own = $("#self-name").value.trim(), names = $$("#sender-options option").map(item => item.value);
     if (names.length === 2 && names.includes(own)) $("#partner-name").value = names.find(name => name !== own);
-    invalidatePreview(false);
+    invalidatePreview(false); renderSenderChoices();
   });
   $("#partner-name").addEventListener("change", () => invalidatePreview(false));
   $("#chat-file").addEventListener("change", event => importFile(event.target.files[0]));
   $("#remove-upload").addEventListener("click", () => {
-    state.sourceFile = null; state.inspected = null; $("#chat-file").value = ""; fileMode(false); invalidatePreview();
-    $("#upload-title").textContent = "点击选择文件，或拖到这里";
-    $("#upload-caption").textContent = `TXT · CSV · JSON · HTML / 最大 ${Math.round((state.config?.limits?.max_input_bytes || 32 * 1048576) / 1048576)} MiB`;
+    state.sourceFile = null; state.sourceFormat = "txt"; state.inspected = null;
+    $("#chat-file").value = ""; $("#input-format").value = "txt"; fileMode(false); invalidatePreview();
+    resetUploadCaption();
     $("#chat-text").focus();
   });
   const dropzone = $("#dropzone");
@@ -983,10 +1053,12 @@ function bindEvents() {
       invalidateAnalysis(); await loadPage(state.page); toast("双方身份已交换，请再次核对。");
     });
   });
-  $("#analyze-button").addEventListener("click", () => analyze("model"));
+  $("#analyze-button").addEventListener("click", () => analyze(state.plan === "free" && (!freeAvailable() || state.freeModelIssue) ? "rules" : "model"));
   $("#rules-preview-button").addEventListener("click", () => analyze("rules"));
+  $("#retry-free-model").addEventListener("click", () => analyze("model", true));
   $("#resume-model-button").addEventListener("click", () => analyze("model", true));
   $("#retry-from-report").addEventListener("click", () => analyze("model", true));
+  $("#continue-with-report").addEventListener("click", () => setStep(3));
   $("#view-partial-button").addEventListener("click", () => { if (state.partialReport) { if (!state.sourceReport) acceptReport(state.partialReport); setStep(2); } });
   $("#cancel-task").addEventListener("click", cancelTask);
   document.addEventListener("keydown", event => { if (state.busy && event.key === "Escape") { event.preventDefault(); cancelTask(); } });
@@ -1024,8 +1096,7 @@ function bindEvents() {
     state.sourceReport = null; state.latestReport = null; state.reviewedCache = null; state.partialReport = null; state.preview = null;
     state.sourceFile = null; state.edits = []; state.answers = {}; state.catalog = null;
     state.custom.apiKey = ""; $("#custom-api-key").value = ""; $("#activation-code").value = "";
-    cancelTask(); resetWorker(); if (state.localEngine) Promise.resolve(state.localEngine.dispose?.()).catch(() => {});
-    state.localEngine = null; state.localEnginePromise = null;
+    cancelTask(); resetWorker(); disposeLocalEngine();
   });
 }
 async function loadConfig() {
@@ -1035,7 +1106,7 @@ async function loadConfig() {
     if (providers.length) replace("#custom-provider", ...providers.map(provider => node("option", { value: provider.id, text: provider.name || provider.id })));
     const first = providers.find(provider => provider.id === state.custom.provider) || providers[0];
     if (first && !state.custom.apiKey) { state.custom.provider = first.id; state.custom.model = first.default_model || PROVIDER_DEFAULTS[first.id] || ""; }
-    $("#upload-caption").textContent = `TXT · CSV · JSON · HTML / 最大 ${Math.round((state.config.limits?.max_input_bytes || 32 * 1048576) / 1048576)} MiB`;
+    if (!state.sourceFile && !$("#chat-text").value) $("#upload-caption").textContent = uploadCaption();
     refreshModelOptions();
   } catch (error) {
     state.configError = error; refreshModelOptions();
