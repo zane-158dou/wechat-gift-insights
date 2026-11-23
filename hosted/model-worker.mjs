@@ -1,4 +1,5 @@
 import {MLCEngine,prebuiltAppConfig} from '@mlc-ai/web-llm';
+import {schemaForTask} from './model-json-schemas.mjs';
 // Use only the two small, explicitly selected model records. No model-name injection.
 const allowed=['Qwen2.5-0.5B-Instruct-q4f16_1-MLC','Qwen2.5-0.5B-Instruct-q4f32_1-MLC'];
 let engine=null,modelId=null;
@@ -15,7 +16,20 @@ self.onmessage=async({data})=>{
     }
     if(type==='complete'){
       if(!engine)throw new Error('模型尚未初始化。');
-      const response=await engine.chat.completions.create({model:modelId,messages:payload.messages,temperature:0.1,max_tokens:payload.max_tokens||650,response_format:{type:'json_object'},stream:false,resumable:{enabled:false}});
+      const base={model:modelId,messages:payload.messages,temperature:0.1,max_tokens:payload.max_tokens||650,stream:false};
+      // WebLLM 0.2.89 passes response_format.schema directly to XGrammar's
+      // compileJSONSchema, which requires a JSON *string* (not undefined/object).
+      const responseFormat={type:'json_object',schema:schemaForTask(payload.task||'extract')};
+      let response;
+      try {
+        response=await engine.chat.completions.create({...base,response_format:responseFormat});
+      } catch (error) {
+        // A grammar compiler/runtime failure must not abort a complete chat
+        // analysis. Retry once with JSON-only prompting; the app will still
+        // parse the result and verify every source quote independently.
+        if(!/(grammar matcher|grammar compiler|json schema|std::string)/i.test(String(error?.message||error)))throw error;
+        response=await engine.chat.completions.create(base);
+      }
       postMessage({id,result:response.choices[0]?.message?.content||''});return;
     }
     throw new Error('未知模型操作。');

@@ -12,5 +12,5 @@ export async function createDefaultEngine({onProgress=()=>{},signal}={}){
   worker.onerror=()=>{for(const {reject}of pending.values())reject(new Error('免费模型工作线程启动失败。请检查浏览器或稍后重试。'));dispose();};
   const call=(type,payload={})=>new Promise((resolve,reject)=>{if(disposed){reject(new DOMException('模型已停止','AbortError'));return;}const id=++seq;pending.set(id,{resolve,reject});worker.postMessage({id,type,payload});});
   try{await call('init',{model});}catch(error){dispose();throw error;}
-  return {model,async complete(messages,{max_tokens=650}={}){return call('complete',{messages,max_tokens:Math.min(900,max_tokens)});},interrupt(){if(!disposed)worker.postMessage({id:++seq,type:'interrupt'});},dispose};
+  return {model,async complete(messages,{max_tokens=650,task='extract'}={}){return call('complete',{messages,max_tokens:Math.min(900,max_tokens),task});},interrupt(){if(!disposed)worker.postMessage({id:++seq,type:'interrupt'});},dispose};
 }

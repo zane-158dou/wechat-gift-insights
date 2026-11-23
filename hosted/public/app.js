@@ -692,7 +692,7 @@ function modelRequestFields() {
 async function completeBatch(batch, signal) {
   if (!modelIsRemote()) {
     const engine = await localEngine(signal); checkAbort(signal);
-    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 900 })); checkAbort(signal);
+    const result = parseModelJSON(await engine.complete(batch.chat_messages, { max_tokens: 900, task: 'extract' })); checkAbort(signal);
     const observations = Array.isArray(result) ? result : result.observations;
     if (!Array.isArray(observations)) throw new Error("模型没有返回可核对的偏好线索，该片段可以稍后重试。");
     return observations;
@@ -781,7 +781,7 @@ async function analyze(mode = "model", resume = false) {
           try {
             let result;
             if (modelIsRemote()) result = await api("/api/models/synthesize", { ...modelRequestFields(), profiles: prepared.profiles, chat_messages: prepared.chat_messages }, { signal });
-            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 900 })); }
+            else { const engine = await localEngine(signal); result = parseModelJSON(await engine.complete(prepared.chat_messages, { max_tokens: 900, task: 'synthesis' })); }
             checkAbort(signal);
             report = await workerCall("apply-synthesis", { profiles: result.profiles || result }, { signal }); run.synthesisDone = true;
           } catch (error) { if (error.name === "AbortError" || signal.aborted) throw abortError(); synthesisError = error; run.lastError = safeModelError(error); }
