@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from . import GiftRequest, analyze, load_catalog, load_chat, parse_chat
-from .importer import MAX_INPUT_BYTES
+from .importer import MAX_INPUT_BYTES, decode_chat_bytes, import_warnings
 from .model import ChatModel
 from .report import to_markdown
 
@@ -44,14 +44,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _warn(text: str, input_format: str) -> None:
+    try:
+        warnings = import_warnings(text, input_format)
+    except ValueError:
+        return  # parse_chat reports the actual error.
+    for warning in warnings:
+        print("提示：" + warning, file=sys.stderr)
+
+
 def _read_chat(args):
     labels = {"self_name": args.self_name, "partner_name": args.partner_name}
     if args.chat != "-":
-        return load_chat(args.chat, **labels)
+        path = Path(args.chat)
+        chat = load_chat(path, **labels)
+        if path.suffix.lower() != ".zip":
+            with path.open("rb") as stream:
+                _warn(decode_chat_bytes(stream.read(MAX_INPUT_BYTES + 1)), path.suffix.lower().removeprefix("."))
+        return chat
     raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
     if len(raw) > MAX_INPUT_BYTES:
         raise ValueError("聊天文本超过 64 MiB，请按日期拆分。")
-    return parse_chat(raw.decode("utf-8-sig"), **labels)
+    chat = parse_chat(raw.decode("utf-8-sig"), **labels)
+    _warn(raw.decode("utf-8-sig"), "txt")
+    return chat
 
 
 def _gift(args) -> GiftRequest | None:
@@ -59,7 +75,11 @@ def _gift(args) -> GiftRequest | None:
         return None
     if not args.occasion or not args.budget:
         raise ValueError("生成送礼建议时，请同时提供 --occasion 和 --budget。")
-    return GiftRequest(args.occasion, args.budget, date.fromisoformat(args.deliver_by) if args.deliver_by else None,
+    try:
+        deliver_by = date.fromisoformat(args.deliver_by) if args.deliver_by else None
+    except ValueError:
+        raise ValueError("最晚送达日期请使用 YYYY-MM-DD，例如 2026-11-26。") from None
+    return GiftRequest(args.occasion, args.budget, deliver_by,
                        args.style, tuple(args.exclude), args.intent)
 
 

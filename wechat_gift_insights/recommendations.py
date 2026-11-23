@@ -65,6 +65,22 @@ DIRECTIONS = (
 )
 
 
+# Labels that contain a topic word without being about that topic
+# (奶茶 is a drink, not tea leaves; 茶几 is furniture).
+TOPIC_FALSE_FRIENDS = {
+    "茶": ("奶茶", "果茶", "茶几", "茶餐厅", "茶话会", "下午茶"),
+    "运动": ("运动鞋", "运动服", "运动裤"),
+    "音乐": ("音乐节",),
+}
+
+
+def _topic_match(topic, label):
+    term, text = keyword(topic), keyword(label)
+    for word in TOPIC_FALSE_FRIENDS.get(topic, ()):
+        text = text.replace(keyword(word), "")
+    return bool(term) and term in text
+
+
 def _active(preferences):
     return [p for p in preferences if p["level"] in {"direct", "user_confirmed"}
             and p["status"] not in {"historical", "conflicted"}]
@@ -100,10 +116,13 @@ def gift_directions(preferences, request, blocked):
     matched_wishes = set()
     budget = float(request.budget)
     for title, topics, components, planning_threshold, tip in DIRECTIONS:
-        matches = [p for p in positive if any(keyword(t) in keyword(p["label"]) for t in topics)]
+        matches = [p for p in positive if any(_topic_match(t, p["label"]) for t in topics)]
         # A long owned-item name can contain a shorter component (e.g.
         # 便携磨豆机 -> 磨豆机), but owning 手冲壶 must not block the topic 手冲.
-        component_conflict = any(keyword(c) in keyword(b) for b in blocked for c in components)
+        # Single-character components (书, 笔) are too broad: owning 书桌 or
+        # 笔记本电脑 says nothing about books or pens. Matches the hosted version.
+        component_conflict = any(len(keyword(c)) >= 2 and keyword(c) in keyword(b)
+                                 for b in blocked for c in components)
         if not matches or _blocked(blocked, (title, *topics, *components)) or component_conflict:
             continue
         exact = [p for p in matches if (keyword(p["label"]) in keyword(title)

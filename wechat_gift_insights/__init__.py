@@ -1,5 +1,7 @@
 """Local WeChat chat insights and evidence-linked gift recommendations."""
 
+__version__ = "0.4.0"
+
 from .analysis import analyze
 from .gifts import GiftRequest, load_catalog, parse_catalog
 from .importer import load_chat, parse_chat
