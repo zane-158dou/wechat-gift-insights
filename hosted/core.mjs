@@ -33,6 +33,8 @@ export function timestamp(value) {
   else if (typeof input === 'string') {
     input = input.trim().replaceAll('/', '-').replace(' ', 'T');
     if (!/^\d{4}-\d\d?-\d\d?(?:T\d\d?:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?$/u.test(input)) return null;
+    // Chat exports often omit zero padding (2026-11-3 9:05); Date.parse rejects that.
+    input = input.replace(/^(\d{4})-(\d\d?)-(\d\d?)(?:T(\d\d?):)?/u, (_, y, mo, d, h) => y + '-' + mo.padStart(2, '0') + '-' + d.padStart(2, '0') + (h ? 'T' + h.padStart(2, '0') + ':' : ''));
     if (!input.includes('T')) input += 'T00:00:00';
     if (!/(?:Z|[+-]\d\d:?\d\d)$/u.test(input)) input += '+08:00';
   } else return null;
@@ -175,8 +177,10 @@ function parseTXT(text) {
     const original=lineMatch[1].replace(/\r$/u,''),line=original.trim();i++;if(/^#\s*类型\s*[:：]\s*群聊/u.test(line))throw new Error('仅支持双人私聊。');
     let m=withTime.exec(line),b=!m&&block.exec(line),plain=null;
     if(!m&&!b&&!timed&&!/^(?:#|↪|>|https?:\/\/)/u.test(line))plain=/^([^:：\[\]<>]{1,48})[:：]\s*(.*)$/u.exec(line);
-    if(m||b||plain){finish();timed=timed||Boolean(m||b);const part=m?.[4]??plain?.[2]??'';current={row:i,sender:clean(m?.[3]||b?.[2]||plain?.[1]),stamp:timestamp(m?.[1]||m?.[2]||b?.[1]),own:null,parts:[part],characters:part.length,session:''};}
-    else if(current&&!/^\s*(?:#|↪|>)/u.test(line)){current.parts.push(original);current.characters+=original.length+1;}
+    if(m||b||plain){finish();timed=timed||Boolean(m||b);const part=m?.[4]??plain?.[2]??'';current={row:i,sender:clean(m?.[3]||b?.[2]||plain?.[1]),stamp:timestamp(m?.[1]||m?.[2]||b?.[1]),own:null,parts:[part],characters:part.length,session:'',folded_headers:[]};}
+    else if(current&&!/^\s*(?:#|↪|>)/u.test(line)){current.parts.push(original);current.characters+=original.length+1;
+      // Kept as continuation by design (pasted lists such as 颜色：蓝色); remembered for an import warning.
+      const folded=timed&&/^([^:：\[\]<>]{1,48})[:：]\s*(.*)$/u.exec(line);if(folded)current.folded_headers.push(clean(folded[1]));}
     if(current&&current.characters>LIMITS.max_message_chars)throw new Error('单条消息超过 256,000 字符，请将超长内容拆分后再导入。');
   }
   finish();return records;
@@ -390,6 +394,17 @@ export function parseRecords(text,format='txt'){
   const sessions=new Set(records.map(r=>r.session).filter(Boolean));if(sessions.size>1)throw new Error('请导入同一个双人私聊会话。');
   return {records,format:fmt};
 }
+const SPEAKER_LABELS=new Set(['我','本人','对方']);
+/** Explain two silent transformations: untimed "name: text" lines folded into
+ * the previous timed message, and nicknames that also appear as ordinary words. */
+export function contentWarnings(records,speakers){
+  const warnings=[],known=new Set([...speakers,...SPEAKER_LABELS]);
+  const suspicious=records.flatMap(r=>r.folded_headers||[]).filter(name=>known.has(name)||speakers.length<2);
+  if(suspicious.length)warnings.push('有 '+suspicious.length+' 行没有时间、看起来像「'+[...new Set(suspicious)].join('、')+'」发的消息，已按规则并入上一条带时间的消息。如果它们其实是单独的消息，请给每行补上时间（无时间可写 []），或在预览中修改。');
+  for(const name of speakers){if(SPEAKER_LABELS.has(name))continue;const count=records.filter(r=>r.text&&r.text.includes(name)).length;
+    if(count)warnings.push('昵称「'+name+'」出现在 '+count+' 条消息正文中，脱敏时会被替换为 [昵称]。如果它在正文里也是普通词语（例如昵称「咖啡」与「手冲咖啡」），相关偏好可能识别不到，请在预览中检查。');}
+  return warnings;
+}
 export function inspectRecords(records,format='txt'){
   const active=records.filter(r=>r.text),names=[...new Set(active.map(r=>r.sender).filter(Boolean))];
   if(names.length>2)throw new Error('识别到超过两位发送者，请按双人会话导出。');
@@ -416,6 +431,7 @@ export function inspectRecords(records,format='txt'){
     else if(r.unsupported_media)unsupported_media_count++;
     else empty_text_count++;
   }
+  warnings.push(...contentWarnings(records,names));
   if(unknown_sender_count)warnings.push('有 '+unknown_sender_count+' 条发送者为“未知”的消息已排除，避免错误地将其归到任意一方。');
   if(system_message_count)warnings.push('有 '+system_message_count+' 条系统消息未参与画像分析。');
   if(unsupported_media_count)warnings.push('有 '+unsupported_media_count+' 条无可用文本的图片、文件或通话消息未参与画像分析。');
@@ -440,11 +456,12 @@ export async function normalizeRecords(records,format,{self_name='我',partner_n
     const r=records[i];if(!r.text){ignored++;continue;}
     const own=r.own??directions.get(r.sender)??(r.sender===self_name?true:r.sender===partner_name?false:null);
     if(own===null)throw new Error('无法确定消息归属，请检查双方昵称。');
-    const text=anonymize(r.text,names);if(!text){ignored++;continue;}
+    const text=anonymize(r.text,[...names,self_name,partner_name]);if(!text){ignored++;continue;}
     messages.push({id:'m'+String(r.row).padStart(6,'0'),role:own?'self':'partner',text,timestamp:r.stamp||null,source_row:r.row});characters+=text.length;
   }
   if(!messages.length)throw new Error('没有可分析的文本消息。');
-  if(messages.length>1&&(!messages.some(m=>m.role==='self')||!messages.some(m=>m.role==='partner')))throw new Error('本次只识别到聊天的一方；请检查导出文件是否完整，以及双方昵称/发送方向。为避免生成错误的双方画像，已暂停分析。');
+  const folded=records.some(r=>r.text&&r.folded_headers?.length);
+  if((messages.length>1||folded)&&(!messages.some(m=>m.role==='self')||!messages.some(m=>m.role==='partner')))throw new Error('本次只识别到聊天的一方；请检查导出文件是否完整，以及双方昵称/发送方向'+(folded?'，以及没有时间的行是否被并入了上一条消息':'')+'。为避免生成错误的双方画像，已暂停分析。');
   if(messages.every(m=>m.timestamp))messages.sort((a,b)=>a.timestamp.localeCompare(b.timestamp)||a.source_row-b.source_row);
   onProgress({stage:'normalize',done:records.length,total:records.length});
   return {messages,source_format:format,ignored_records:ignored,characters};
@@ -641,11 +658,14 @@ let componentCache;
 function componentKeys(){return componentCache??= [...new Set([...DIRECTIONS.flatMap(direction=>direction[2]),'手冲壶','香薰','耳机','相机'].map(keyword))].filter(c=>c.length>=2);}
 function componentMatch(term,fields){const key=keyword(term);return componentKeys().some(c=>key.includes(c)&&fields.some(field=>keyword(field).includes(c)));}
 function relatedProduct(p,product){const key=keyword(p.label),fields=[product.name,...product.tags].map(keyword);return fields.some(field=>field.includes(key))||componentMatch(p.label,fields);}
+// Labels that contain a topic word without being about it (奶茶 is a drink, 茶几 is furniture).
+const TOPIC_FALSE_FRIENDS={'茶':['奶茶','果茶','茶几','茶餐厅','茶话会','下午茶'],'运动':['运动鞋','运动服','运动裤'],'音乐':['音乐节']};
+function topicMatch(topic,label){let text=keyword(label);for(const word of TOPIC_FALSE_FRIENDS[topic]||[])text=text.replaceAll(keyword(word),'');const term=keyword(topic);return Boolean(term)&&text.includes(term);}
 export function giftDirections(preferences,gift,blocked){
   const positives=preferences.filter(p=>active(p)&&['want','like'].includes(p.kind)&&!blockedBy(blocked,[p.label])),scored=[],matchedWishes=new Set();
   for(const [title,topics,components,threshold,tip] of DIRECTIONS){
-    const matches=positives.filter(p=>topics.some(t=>keyword(p.label).includes(keyword(t))));
-    if(!matches.length||blockedBy(blocked,[title,...topics,...components])||blocked.some(b=>components.some(c=>keyword(b).includes(keyword(c)))))continue;
+    const matches=positives.filter(p=>topics.some(t=>topicMatch(t,p.label)));
+    if(!matches.length||blockedBy(blocked,[title,...topics,...components])||blocked.some(b=>components.some(c=>keyword(c).length>=2&&keyword(b).includes(keyword(c)))))continue;
     const exact=matches.filter(p=>keyword(title).includes(keyword(p.label))||keyword(p.label).includes(keyword(title))||components.some(c=>keyword(p.label).includes(keyword(c))));
     for(const p of exact)if(p.kind==='want')matchedWishes.add(p.label);
     const score=matches.slice(0,3).reduce((sum,p)=>sum+(p.kind==='want'?4:2),0)+(exact.some(p=>p.kind==='want')?9:0)+(exact.length?4:0)+(threshold?(gift.budget>=threshold?3:-18):0);

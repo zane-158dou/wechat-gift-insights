@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+from . import __version__
 from .analysis import PREFERENCES, _edits, _review, analyze
 from .gifts import GiftRequest, load_catalog, parse_catalog
 from .importer import (CHINA_TIME, MAX_INPUT_BYTES, MAX_MESSAGE_CHARS, MAX_MESSAGES, ROLES, anonymize,
@@ -89,7 +90,7 @@ class Settings:
                           "max_messages": self.max_messages, "max_batches": self.max_batches},
                 "limits": {"max_input_bytes": MAX_INPUT_BYTES, "max_messages": MAX_WEB_MESSAGES,
                            "max_message_chars": MAX_MESSAGE_CHARS},
-                "catalog_count": len(self.catalog), "version": "0.3.0"}
+                "catalog_count": len(self.catalog), "version": __version__}
 
 
 def _text(value, name, limit=300, *, empty=True):

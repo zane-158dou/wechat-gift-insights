@@ -11,6 +11,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
+from . import __version__
 from .samples import sample
 from .service import Settings, analyze_input, export_input, inspect_input, preview_input, recommend_input, review_input
 
@@ -33,7 +34,7 @@ class AppServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "GiftInsights/0.3"
+    server_version = "GiftInsights/" + __version__
     sys_version = ""
 
     def log_message(self, *_args):
@@ -92,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parts.path == "/api/config":
             self._send(200, self.server.settings.public())
         elif parts.path == "/api/health":
-            self._send(200, {"status": "ok", "version": "0.3.0"})
+            self._send(200, {"status": "ok", "version": __version__})
         elif parts.path == "/api/sample":
             try:
                 fmt = parse_qs(parts.query, max_num_fields=10).get("format", ["txt"])[0]

@@ -24,6 +24,7 @@ FORMAT = "wechat-gift-insights"
 STAMP = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?"
 SENDER_TEXT = r"(?P<sender>[^:：\[\]<>]{1,48})[:：]\s*(?P<text>.*)$"
 TEXT_HEADER = re.compile(SENDER_TEXT)
+UNPADDED = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})(?:([ T])(\d{1,2}):)?")
 TIMED_HEADER = re.compile(
     rf"^(?:\[(?P<bracket>{STAMP})?\]\s*|(?P<stamp>{STAMP})\s+(?:-\s*)?)" + SENDER_TEXT
 )
@@ -104,6 +105,8 @@ class Record:
     stamp: object = None
     own: bool | None = None
     export_kind: str = ""
+    # Untimed "name: text" lines folded into this timed message as continuation.
+    folded_headers: tuple[str, ...] = ()
 
 
 def parse_timestamp(value: object) -> datetime | None:
@@ -120,6 +123,9 @@ def parse_timestamp(value: object) -> datetime | None:
         stamp = value.strip().replace("/", "-").removesuffix("Z")
         if value.strip().endswith("Z"):
             stamp += "+00:00"
+        # Chat exports often omit zero padding (2026-11-3 9:05); fromisoformat does not.
+        stamp = UNPADDED.sub(lambda m: f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
+                             + (f"{m[4]}{int(m[5]):02d}:" if m[5] else ""), stamp, count=1)
         parsed = datetime.fromisoformat(stamp)
         return parsed.astimezone(CHINA_TIME) if parsed.tzinfo else parsed.replace(tzinfo=CHINA_TIME)
     except (ValueError, OverflowError, OSError):
@@ -177,6 +183,7 @@ def _text_records(text: str):
     sender = stamp = None
     start = 0
     parts: list[str] = []
+    folded: list[str] = []
     for row, line in enumerate(text.splitlines(), 1):
         clean = line.strip()
         if re.fullmatch(r"#\s*类型\s*[:：]\s*群聊", clean):
@@ -190,15 +197,17 @@ def _text_records(text: str):
                 header = TEXT_HEADER.fullmatch(clean)
         if header:
             if sender:
-                yield Record(start, sender, _body("\n".join(parts)), stamp)
+                yield Record(start, sender, _body("\n".join(parts)), stamp, folded_headers=tuple(folded))
             fields = header.groupdict()
             sender = fields["sender"].strip()
             stamp = fields.get("bracket") or fields.get("stamp")
-            start, parts = row, [fields.get("text", "")]
+            start, parts, folded = row, [fields.get("text", "")], []
         elif sender:
             parts.append(line)
+            if timed and (plain := TEXT_HEADER.fullmatch(clean)):
+                folded.append(plain["sender"].strip())
     if sender:
-        yield Record(start, sender, _body("\n".join(parts)), stamp)
+        yield Record(start, sender, _body("\n".join(parts)), stamp, folded_headers=tuple(folded))
 
 
 def _csv_records(text: str) -> list[Record]:
@@ -668,6 +677,37 @@ def _record_metadata(records: list[Record]) -> tuple[list[Record], list[str], di
     return candidates, names, directions
 
 
+SPEAKER_LABELS = {"我", "本人", "对方"}
+
+
+def content_warnings(records: list[Record], speakers: list[str]) -> list[str]:
+    """Explain two silent transformations that can change what is analyzed.
+
+    1. In a timed transcript, an untimed ``name: text`` line is kept as part of
+       the previous message (by design: pasted lists such as ``颜色：蓝色``).
+       When it looks like another speaker's message, say so instead of
+       silently attributing it to the previous sender.
+    2. A nickname is replaced everywhere it appears for privacy. When the
+       nickname is also an ordinary word (e.g. 咖啡), this can hide content.
+    """
+    warnings = []
+    known = set(speakers) | SPEAKER_LABELS
+    suspicious = [name for record in records for name in record.folded_headers
+                  if name in known or len(speakers) < 2]
+    if suspicious:
+        sample = "、".join(dict.fromkeys(suspicious))
+        warnings.append(f"有 {len(suspicious)} 行没有时间、看起来像「{sample}」发的消息，已按规则并入上一条带时间的消息。"
+                        "如果它们其实是单独的消息，请给每行补上时间（无时间可写 []），或在预览中修改。")
+    for name in speakers:
+        if name in SPEAKER_LABELS:
+            continue
+        count = sum(name in record.text for record in records if record.text)
+        if count:
+            warnings.append(f"昵称「{name}」出现在 {count} 条消息正文中，脱敏时会被替换为 [昵称]。"
+                            "如果它在正文里也是普通词语（例如昵称「咖啡」与「手冲咖啡」），相关偏好可能识别不到，请在预览中检查。")
+    return warnings
+
+
 def inspect_chat(text: str, input_format="txt") -> dict:
     """List possible speakers before the user confirms their identity.
 
@@ -707,10 +747,21 @@ def inspect_chat(text: str, input_format="txt") -> dict:
     ignored = len(records) - len(candidates)
     if ignored:
         warnings.append(f"将跳过 {ignored} 条非文本或空消息。")
+    warnings.extend(content_warnings(records, speakers))
     return {"speakers": speakers, "has_direction": has_direction,
             "suggested_self_name": suggested_self, "suggested_partner_name": suggested_partner,
             "message_count": len(candidates), "source_count": len(records),
             "ignored_count": ignored, "warnings": warnings}
+
+
+def import_warnings(text: str, input_format="txt") -> list[str]:
+    """Content warnings for command-line use, where there is no preview page."""
+    text, input_format = _input(text, input_format)
+    records, _, structured = _read_records(text, input_format)
+    if structured is not None:
+        return []
+    candidates, speakers, _ = _record_metadata(records)
+    return content_warnings(records, speakers)
 
 
 def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=None) -> Conversation:
@@ -741,6 +792,9 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
             ))
     if not messages:
         raise ValueError("没有可分析的聊天文本。请检查文件格式和发送者标记。")
+    folded = any(record.folded_headers for record in candidates)
+    if (len(messages) > 1 or folded) and len({message.role for message in messages}) < 2:
+        raise ValueError("只识别到聊天中的一方。请检查双方昵称、发送方向，以及没有时间的行是否被并入了上一条消息。")
     if all(message.timestamp is not None for message in messages):
         messages.sort(key=lambda message: (message.timestamp, message.source_row))
     return Conversation(tuple(messages), input_format, len(records) - len(messages))

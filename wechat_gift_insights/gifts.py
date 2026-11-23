@@ -232,7 +232,7 @@ def recommend(preferences: list[dict], request: GiftRequest, products: tuple[Pro
         "search_terms": search,
         "next_step": (
             "下单前请在商品页核对价格、库存和到货时间。" if ranked else
-            "按下方关键词补充商品目录，或调整筛选条件。" if search else
+            "按上面的选品关键词补充商品目录，或调整筛选条件。" if search else
             "请确认收礼人最近想要什么、是否已有同款。"
         ),
     }
