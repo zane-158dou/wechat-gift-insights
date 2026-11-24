@@ -7,7 +7,9 @@ requires an application server, authentication and an appropriate secret store.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import socket
 import threading
+import time
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
@@ -62,7 +64,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             try:
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
+        if status >= 400 and self.command == "POST" and not getattr(self, "_body_read", False):
+            # A rejected POST can still have incoming data. Let a loopback client
+            # receive the response before Windows resets a socket with unread bytes.
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + 0.2
+                remaining = 64 * 1024
+                while remaining:
+                    timeout = deadline - time.monotonic()
+                    if timeout <= 0:
+                        break
+                    self.connection.settimeout(timeout)
+                    chunk = self.rfile.read1(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
                 pass
 
     def _same_origin(self):
@@ -143,6 +163,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.connection.settimeout(20)
             raw = self.rfile.read(length)
+            self._body_read = True
             if len(raw) != length:
                 raise ValueError("请求不完整，请重新提交。")
             document = json.loads(raw.decode("utf-8"), parse_constant=lambda _: (_ for _ in ()).throw(ValueError("JSON 不允许非有限数字。")))

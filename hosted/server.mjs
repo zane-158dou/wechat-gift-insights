@@ -1,7 +1,7 @@
-/** Stateless Cloudflare Worker / Node-compatible server. Never stores chat or model keys. */
+/** Only team inference counters are persisted. Chat and visitor keys stay in memory. */
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
 import {hasModelResultShape} from './model-json-schemas.mjs';
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.7.0';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
@@ -74,6 +74,33 @@ export function parseModelJSON(content){
   try{const parsed=JSON.parse(raw);if(!object(parsed))throw 0;return parsed;}
   catch{throw new AppError('模型没有返回有效的结构化结果；已保留其他片段，将尝试拆小。',502,'MODEL_OUTPUT_INVALID',true,'validating');}
 }
+function dailyLimit(value,fallback,maximum){
+  if(value===undefined)return fallback;
+  const n=Number(value);
+  return Number.isInteger(n)&&n>=0&&n<=maximum?n:0;
+}
+async function reserveTeamRequest(env,userId,stamp,crypt){
+  const day=new Date(stamp).toISOString().slice(0,10);
+  const userLimit=dailyLimit(env.WGI_TEAM_USER_DAILY_LIMIT,24,10000);
+  const siteLimit=dailyLimit(env.WGI_TEAM_SITE_DAILY_LIMIT,200,100000);
+  let rows;
+  try{
+    // Scope account hashes to a UTC day. Neither identity nor chat goes to D1.
+    const digest=await crypt.subtle.digest('SHA-256',encoder.encode(JSON.stringify(['wgi-team',day,userId])));
+    const account=base64(new Uint8Array(digest));
+    const statements=[
+      env.DB.prepare('DELETE FROM team_usage WHERE day < ?').bind(day),
+      env.DB.prepare(`INSERT INTO team_usage(day,account,requests)
+        SELECT ?,?,1 WHERE ? > 0 AND (SELECT COALESCE(SUM(requests),0) FROM team_usage WHERE day=?) < ?
+        ON CONFLICT(day,account) DO UPDATE SET requests=requests+1 WHERE requests < ?
+        RETURNING requests`).bind(day,account,userLimit,day,siteLimit,userLimit)
+    ];
+    const result=await env.DB.batch(statements);
+    if(!result[1]?.success||!Array.isArray(result[1].results))throw new Error('Unavailable quota database');
+    rows=result[1].results;
+  }catch{throw new AppError('站点云模型的额度暂时无法核验。可选择设备端或自带密钥。',503,'MODEL_QUOTA_UNAVAILABLE',false,'quota');}
+  if(!rows.length)throw new AppError('今天的站点云模型额度已用完。额度在北京时间每日 08:00 重置，可先使用设备端模型或自带密钥。',429,'MODEL_TEAM_DAILY_QUOTA',false,'quota');
+}
 export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,crypt=globalThis.crypto,upstreamTimeoutMs=75000}={}){
   const rates=new Map();let active=0;
   function rateLimit(key){
@@ -90,9 +117,11 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
       const configuredPro=env.WGI_PRO_MODE||'trial';
       const proMode=['trial','licensed'].includes(configuredPro)?configuredPro:'disabled';
       const license=proMode==='licensed'?await verifyLicense(licenseCookie(request),env.WGI_LICENSE_SECRET,user.id,now(),crypt):null;
-      const cloud=Boolean(env.WGI_FREE_CLOUD_ENABLED==='1'&&env.WGI_MODEL_API_KEY&&user.signed_in);
+      const selectedProvider=env.WGI_MODEL_PROVIDER||'qwen';
+      const configured=Boolean(env.WGI_FREE_CLOUD_ENABLED==='1'&&env.WGI_MODEL_API_KEY&&env.DB&&Object.hasOwn(PROVIDERS,selectedProvider));
+      const cloud=configured&&user.signed_in;
       if(request.method==='GET'&&path==='/api/config')return json({
-        version:APP_VERSION,free:{mode:cloud?'cloud':'browser',name:cloud?'默认云端模型':'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?5000:1800,max_batch_messages:cloud?24:8,max_batches:12,full_analysis:true,pipeline:'events-v2'},
+        version:APP_VERSION,free:{mode:cloud?'cloud':'browser',cloud_configured:configured,name:cloud?(env.WGI_MODEL_NAME||PROVIDERS[selectedProvider].default_model):'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?5000:1800,max_batch_messages:cloud?24:8,max_batches:12,full_analysis:true,pipeline:'events-v2'},
         pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:5000,max_batch_messages:24,max_batches:12,full_analysis:true,pipeline:'events-v2'},
         user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,preview_page:100},
       });
@@ -115,7 +144,7 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
         if(probe&&tier!=='pro')throw new AppError('只支持测试自定义模型连接。',400);
         let provider,apiKey,model;
         if(tier==='free'){
-          if(!cloud)throw new AppError('免费版默认在浏览器运行，请返回页面启动免费模型。',409);
+          if(!cloud)throw new AppError('站点云模型需要完成配置并登录。可在画像页选择设备端模型。',409);
           const selected=env.WGI_MODEL_PROVIDER||'qwen';provider=Object.hasOwn(PROVIDERS,selected)?PROVIDERS[selected]:null;apiKey=env.WGI_MODEL_API_KEY;model=env.WGI_MODEL_NAME||provider?.default_model;
         }else{
           if(proMode!=='trial'&&!license)throw new AppError('高级版尚未授权，请先激活。',403);
@@ -127,10 +156,11 @@ export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,cry
         const messages=probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
         const ip=request.headers.get('cf-connecting-ip')||'anonymous';rateLimit(user.id||ip);
         if(active>=8)throw new AppError('当前分析任务较多，请稍后重试。',503);
-        active++;
         const timeout=new AbortController(),maxWaitMs=probe?Math.min(upstreamTimeoutMs,25_000):upstreamTimeoutMs,started=now(),timer=setTimeout(()=>timeout.abort(),maxWaitMs);
         const abort=()=>timeout.abort();request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)timeout.abort();
+        active++;
         try{
+          if(tier==='free')await reserveTeamRequest(env,user.id,now(),crypt);
           let response;
           try{
             // DeepSeek V4.1 Flash defaults to high-effort thinking. That is

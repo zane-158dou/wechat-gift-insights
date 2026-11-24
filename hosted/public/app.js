@@ -154,10 +154,37 @@ function renderRelationship(report) {
     node("p", { class: "relationship-note", text: "这些统计只描述所选聊天样本，不用于判断爱意、依恋类型或关系质量。" }));
 }
 
+function giftDraft(role) {
+  if (!state.giftDrafts.has(role)) state.giftDrafts.set(role,{wish:"",selected:new Map()});
+  return state.giftDrafts.get(role);
+}
+function renderGiftReview(report,role) {
+  const prefs = list(report.profiles?.[role]?.preferences);
+  const candidates = prefs.filter(p => ["want","like"].includes(p.kind) && isRuleCandidate(p) && p.status === "active" && p.evidence?.some(e => e.role === role && e.quote))
+    .sort((a,b) => Number(b.kind === "want") - Number(a.kind === "want")).slice(0,2);
+  const draft = giftDraft(role), keys = candidates.map(p => p.kind+"|"+p.label);
+  for (const key of draft.selected.keys()) if (!keys.includes(key)) draft.selected.delete(key);
+  const update = () => { $("#apply-gift-review").disabled = !draft.selected.size && !draft.wish.trim(); };
+  $("#gift-wish").value = draft.wish;
+  const rows = candidates.map((p,index) => {
+    const key = keys[index], quote = p.evidence.find(e => e.role === role && e.quote);
+    const input = node("input",{type:"checkbox",checked:draft.selected.has(key)});
+    input.addEventListener("change",() => {
+      if (input.checked) draft.selected.set(key,{action:"add",role,kind:p.kind,label:p.label});
+      else draft.selected.delete(key);
+      invalidateGifts(); update();
+    });
+    return node("label",{class:"gift-candidate"},input,node("span",{},node("strong",{text:p.label}),node("small",{text:ROLES[role]+" · "+quote.message_id+" · “"+quote.quote+"”"})));
+  });
+  replace("#gift-candidates",...rows);
+  $("#gift-review-hint").textContent = candidates.length ? "勾选符合现状的原话，或填写一个明确愿望。" : "可以填写一个你已核实的愿望。";
+  show("#gift-review"); update();
+}
 function renderRecipient() {
   const report = state.latestReport || reviewedReport();
   if (!report) return;
   const role = $("#gift-recipient").value;
+  renderGiftReview(report,role);
   const preferences = list(report.profiles?.[role]?.preferences).filter(item => ["direct", "user_confirmed"].includes(item.level) && !["historical", "conflicted", "needs_review"].includes(item.status) && !isRuleCandidate(item));
   const chips = preferences.slice(0, 12).map(item => node("span", { class: `recipient-chip${["avoid", "owns"].includes(item.kind) ? " avoid" : ""}`, text: `${item.kind === "owns" ? "已有" : item.kind === "avoid" ? "避开" : item.kind === "want" ? "想要" : "喜欢"} · ${item.label}` }));
   replace("#recipient-summary", node("h3", { text: `这次送给${role === "self" ? "自己" : "对方"} · 从这些线索出发` }),
@@ -237,7 +264,7 @@ function renderGifts(gifts) {
   const products = list(gifts.products);
   const ideas = list(gifts.ideas);
   const content = [];
-  content.push(node("div", { class: "gift-results-header" }, node("div", {}, node("h3", { text: "为这次心意，整理好的选择" }), node("p", { text: `${gifts.occasion || giftPayload().occasion} · 预算 ¥${gifts.budget_cny || $("#gift-budget").value}${gifts.deliver_by ? ` · 最晚 ${gifts.deliver_by}` : ""}` })), node("span", { class: "tag confirmed", text: `${products.length} 件商品 · ${ideas.length} 个方向` })));
+  content.push(node("div", { class: "gift-results-header" }, node("div", {}, node("h3", { text: "为这次心意，整理好的选择" }), node("p", { text: `${gifts.occasion || giftPayload().occasion} · 预算 ¥${gifts.budget_cny || $("#gift-budget").value}${gifts.deliver_by ? ` · 最晚 ${gifts.deliver_by}` : ""}` })), node("span", { class: "tag confirmed", text: (products.length ? products.length+" 件商品 · " : "")+ideas.length+" 个方向" })));
   if (products.length) {
     content.push(node("p", { class: "result-note", text: "以下商品来自已导入的商品目录。库存、优惠与最终送达日期以平台详情页为准。" }));
     content.push(...products.map(productCard));
@@ -289,7 +316,7 @@ const state = {
   catalog: null, answers: {}, step: 1, page: 0, generation: 0, previewVersion: 0,
   activeController: null, busy: false, editor: null, toastTimer: null, reviewTimer: null, reviewVersion: 0, modelCheckController: null,
   worker: null, requestSequence: 0, pending: new Map(), mutationQueue: Promise.resolve(),
-  messageEdits: new Map(), messageEditTimer: null,
+  giftDrafts: new Map(), messageEdits: new Map(), messageEditTimer: null,
   plan: "free", custom: { provider: "qwen", model: "qwen-plus", apiKey: "" },
   localEngine: null, localEnginePromise: null, modelRun: null, partialReport: null, freeModelIssue: null,
 };
@@ -468,7 +495,7 @@ function invalidateAnalysis() {
   state.edits = []; state.acceptedEdits = []; state.answers = {}; state.modelRun = null;
   state.reviewVersion++; clearTimeout(state.reviewTimer);
   replace("#profiles"); replace("#gift-results"); show("#gift-results", false); show("#gift-empty");
-  show("#resume-analysis", false); show("#report-retry", false);
+  show("#resume-analysis", false); state.giftDrafts.clear();
   $$(".step[data-step]").forEach(button => { if (Number(button.dataset.step) > 1) button.disabled = true; });
 }
 function invalidatePreview(sourceChanged = true) {
@@ -674,48 +701,42 @@ function proAvailable() {
   const pro = state.config?.pro;
   return Boolean(pro?.available && (pro.mode === "trial" || pro.entitled));
 }
+function teamAvailable() { return state.config?.free?.mode === "cloud" && Boolean(state.config?.user?.signed_in); }
 function freeAvailable() {
-  const free = state.config?.free;
-  return Boolean(free?.available && (!free.requires_webgpu || navigator.gpu));
+  if (state.plan === "hosted") return teamAvailable();
+  return Boolean(navigator.gpu || (state.config?.free?.mode === "browser" && state.config.free.requires_webgpu === false));
 }
-function modelIsRemote() { return state.plan === "pro" || state.config?.free?.mode === "cloud"; }
+function modelIsRemote() { return state.plan === "pro" || state.plan === "hosted"; }
 function modelIdentity() {
-  return state.plan === "pro" ? { tier: "pro", provider: state.custom.provider, model: state.custom.model } : {
-    tier: "free", provider: state.config?.free?.mode === "cloud" ? "default-cloud" : "browser", model: state.config?.free?.name || "默认模型",
-  };
+  if (state.plan === "pro") return {tier:"pro", provider:state.custom.provider, model:state.custom.model};
+  if (state.plan === "hosted") return {tier:"free", provider:"default-cloud", model:state.config?.free?.name || "站点云模型"};
+  return {tier:"free", provider:"browser", model:"Qwen2.5 · 浏览器免费模型"};
 }
 function modelSignature() { return JSON.stringify({ ...modelIdentity(), scope: $("#analysis-scope")?.value || "priority" }); }
 function refreshModelOptions() {
   const free = state.config?.free || {}, pro = state.config?.pro || {};
-  const chosen = state.plan === "pro";
-  const available = chosen ? proAvailable() && Boolean(state.custom.apiKey && state.custom.model) : freeAvailable() && !state.freeModelIssue;
-  $("#model-choice-name").textContent = chosen ? "高级版 · 自定义模型" : "免费版 · 默认模型";
-  $("#model-badge").textContent = chosen ? proAvailable() ? state.custom.apiKey ? state.custom.model : "待填写模型密钥" : "尚未获得高级版权限" : available ? free.name || "默认模型可用" : "免费基础分析可用";
-  $("#model-badge").className = `tag ${available ? "confirmed" : "neutral"}`;
-  const maxBatches = chosen ? pro.max_batches || 12 : free.max_batches || 12;
-  const full = ($("#analysis-scope")?.value || "priority") === "all";
-  const scope = full ? "按会话先后分段阅读，提取事件，再结合原话与相反线索归纳画像。完成范围随进度显示。" : `先扫描全部聊天，再选最多 ${maxBatches} 个包含上下文的片段试读；试读不能代表完整聊天。`;
-  $("#analysis-scope-note").textContent = full ? "完整分析可能涉及数百段本地模型推理，耗时较长且受设备性能限制；建议先用重点试读检查模型能否可靠输出。刷新页面会清除进度。" : "建议先试读最多 12 段，确认模型可完成。未被模型读取的内容仅做规则扫描；不能用试读结果推断完整的长期人格。";
-  const fallbackReason = state.freeModelIssue || (!state.config ? "暂时无法读取模型服务状态。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行免费模型。" : "默认模型暂时不可用。");
-  $("#model-description").textContent = chosen ? `${state.custom.model || "你选择的模型"}将阅读保留的脱敏片段。${scope}` : !available ? `${fallbackReason} 免费基础报告可以整理愿望、喜好和忌讳的候选线索，需你确认后才能据此选礼；基础分析使用规则，不调用大模型。` : free.mode === "cloud" ? `免费默认模型由本站提供，无需填写密钥。${scope}` : `无需注册或填写密钥，点击即可开始。首次使用会下载模型，在本设备分析。${scope}`;
-  $("#analyze-button").textContent = chosen ? "使用自定义模型生成画像" : available ? "开始免费模型分析" : "生成免费基础报告";
-  $("#analyze-button").disabled = !state.conversation?.message_count || (chosen && !available);
-  $("#rules-preview-button").disabled = !state.conversation?.message_count;
-  show("#rules-preview-button", chosen || available);
-  show("#retry-free-model", !chosen && Boolean(state.freeModelIssue) && freeAvailable());
-  $("#analysis-mode-hint").textContent = chosen || available ? "也可以先整理基础线索，无需等待模型；基础分析不含大模型语义理解。" : "无需配置，也能完成基础报告与选礼。设备支持时可再用模型深入分析。";
-  show("#remote-consent-label", Boolean(modelIsRemote()));
-  $("#remote-consent-text").textContent = `我同意将保留的脱敏片段发送至${chosen ? list(pro.custom_providers).find(p => p.id === state.custom.provider)?.name || "所选模型服务" : free.name || "默认云端模型"}，用于本次分析。`;
-  $("#free-plan-name").textContent = free.name || "默认模型";
-  $("#free-plan-detail").textContent = free.mode === "cloud" ? "由本站提供默认云端模型，无需填写 API 密钥。" : "模型在本设备上运行，首次使用下载模型文件，无需密钥。";
-  $("#pro-plan-state").textContent = pro.mode === "trial" && pro.available ? "内测开放，暂不收费" : pro.entitled ? "高级版已激活" : pro.payment_configured ? "需要高级版权限" : "需激活；本站暂未开放在线购买";
+  const custom = state.plan === "pro", team = state.plan === "hosted";
+  const available = custom ? proAvailable() && Boolean(state.custom.apiKey && state.custom.model) : freeAvailable();
+  $("#analyze-button").disabled = !state.conversation?.message_count;
+  $("#analyze-model-button").disabled = !state.conversation?.message_count || !available;
+  $("#model-choice-name").textContent = custom ? "自定义云模型" : team ? "站点云模型" : "设备端模型";
+  $("#model-badge").textContent = custom ? state.custom.model || "待配置" : team ? free.name || "站点云模型" : "Qwen2.5 · 0.5B";
+  $("#model-description").textContent = custom ? "使用你配置的供应商和 API 密钥，费用由该模型账户承担。" : team ? "站点承担调用费用。勾选同意后才会发送脱敏片段。" : "首次使用需下载约 278 MB 模型文件，在支持 WebGPU 的设备上运行。"+(available ? "" : "当前设备无法运行，可继续使用基础画像。");
+  $("#analysis-scope-note").textContent = $("#analysis-scope").value === "all" ? "按顺序阅读所有片段。每段都需要推理，进度只保留在本页。" : "扫描全部聊天后，最多选取 12 个片段深入阅读。";
+  show("#remote-consent-label", modelIsRemote());
+  $("#remote-consent-text").textContent = "我同意将保留的脱敏片段发送至"+(custom ? state.custom.provider : free.name || "站点云模型")+"，用于本次分析。";
+  show("#hosted-signin", Boolean(free.cloud_configured && !state.config?.user?.signed_in));
+  show("#hosted-plan-option", teamAvailable());
+  $("#hosted-plan-radio").disabled = !teamAvailable();
+  $("#hosted-plan-state").textContent = free.name || "站点提供";
+  $("#pro-plan-state").textContent = pro.mode === "trial" && pro.available ? "内测开放，自带 API 密钥" : pro.entitled ? "高级版已激活" : "需激活";
   $("#pro-plan-badge").textContent = pro.mode === "trial" && pro.available ? "内测开放" : pro.entitled ? "已激活" : "Pro";
   renderResume();
 }
 function renderModelDialog() {
   const plan = $('input[name="model-plan"]:checked')?.value || "free";
   const custom = plan === "pro", pro = state.config?.pro || {}, free = state.config?.free || {};
-  show("#custom-model-fields", custom); show("#local-model-notice", !custom && free.mode !== "cloud");
+  show("#custom-model-fields", custom);
   show("#activation-fields", custom && pro.mode === "licensed" && !pro.entitled);
   show("#pro-access-note", custom && !proAvailable());
   $("#pro-access-note").textContent = pro.mode === "licensed" ? "自定义模型功能需要有效的高级版权限。填写激活码后，权限由服务器校验。" : "高级版当前未开放，免费版和基础线索预览仍可使用。";
@@ -724,7 +745,7 @@ function renderModelDialog() {
   $("#activate-pro").disabled = requiresSignIn;
   $("#pro-signin-note").textContent = state.conversation || state.sourceReport ? "登录会离开此页面。如已生成报告，请先导出；聊天文件需要在登录后重新导入。" : "登录后可在当前账户中验证高级版激活码。";
   $("#activation-note").textContent = pro.payment_configured ? "激活结果以当前账户的服务端权限为准。" : "当前没有在线付款入口。已有激活码可以在这里启用。";
-  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : free.requires_webgpu && !navigator.gpu ? "这台设备暂时无法运行默认模型。免费基础分析仍可直接使用，报告会明确标注没有调用大模型。" : "先用一个不含聊天的短任务检测设备，再开始分段分析。支持完整阅读或重点试读；轻量模型的理解结果需要你核对。";
+  $("#model-capability-note").textContent = custom ? pro.mode === "trial" ? "平台当前内测暂不收费。自定义模型的调用费用由你的模型供应商按其价格收取。" : "高级版使用你自己的模型账户；模型供应商的调用费用另计。" : plan === "hosted" ? "登录后可用站点每日额度，分析前需要单独同意发送片段。" : !navigator.gpu ? "这台设备暂时无法运行默认模型。免费基础分析仍可直接使用，报告会明确标注没有调用大模型。" : "先用一个不含聊天的短任务检测设备，再开始分段分析。支持完整阅读或重点试读；轻量模型的理解结果需要你核对。";
   $("#save-model-settings").disabled = custom ? !proAvailable() : false;
 }
 function openModelSettings() {
@@ -756,6 +777,8 @@ async function checkCustomModel(){
 function saveModelSettings(event) {
   event.preventDefault();
   const plan = $('input[name="model-plan"]:checked').value;
+  if (plan === "hosted" && !teamAvailable()) return;
+  const before = modelSignature();
   if (plan === "pro") {
     if (!proAvailable()) { renderModelDialog(); return; }
     const provider = $("#custom-provider").value, model = $("#custom-model").value.trim(), key = $("#custom-api-key").value.trim();
@@ -763,10 +786,10 @@ function saveModelSettings(event) {
     if (!list(state.config?.pro?.custom_providers).some(item => item.id === provider)) { toast("请选择已支持的模型服务。"); return; }
     state.custom = { provider, model, apiKey: key };
   } else { state.freeModelIssue = null; }
-  const before = modelSignature(); state.plan = plan;
+  state.plan = plan;
   if (before !== modelSignature() || state.modelRun?.signature !== modelSignature()) { state.modelRun = null; state.partialReport = null; }
   cancelModelCheck(); $("#remote-consent").checked = false; $("#model-settings-dialog").close(); refreshModelOptions();
-  toast(plan === "free" ? "已选择免费默认模型，无需配置密钥。" : "已选择自定义模型。密钥仅留在本次会话内存中。");
+  toast(plan === "pro" ? "已选择自定义模型。密钥仅留在本次会话内存中。" : plan === "hosted" ? "已选择站点云模型。" : "已选择设备端模型。");
 }
 async function activatePro() {
   const token = $("#activation-code").value.trim();
@@ -831,7 +854,7 @@ function parseModelJSON(raw) {
   }
 }
 function modelRequestFields() {
-  return { tier: state.plan, ...(state.plan === "pro" ? { provider: state.custom.provider, model: state.custom.model, api_key: state.custom.apiKey } : {}), consent: true, remote_consent: true };
+  return { tier: state.plan === "pro" ? "pro" : "free", ...(state.plan === "pro" ? { provider: state.custom.provider, model: state.custom.model, api_key: state.custom.apiKey } : {}), consent: true, remote_consent: true };
 }
 async function remoteModelRequest(path, payload, signal) {
   // A site rate window is recoverable without re-reading successful segments.
@@ -886,18 +909,18 @@ function renderResume() {
   const run = state.modelRun;
   const canResume = Boolean(run && !run.finished && run.signature === modelSignature());
   show("#resume-analysis", canResume && Boolean(state.conversation));
-  show("#report-retry", canResume && Boolean(state.sourceReport));
+  $("#analyze-model-button").textContent = canResume ? "继续 AI 分析" : "开始 AI 深入分析";
   const failed = run?.failedCount ?? run?.failedCursors?.length ?? 0;
   const detail = run ? `${run.completed || 0} / ${run.totalBatches || "待规划"} 个片段已完成${failed ? `，${failed} 个片段需重试` : ""}${run.splits ? `，已自动拆小 ${run.splits} 次` : ""}。${run.completed ? "继续时会跳过成功片段；已核对来源的事件和原话仍保留。" : "目前尚未取得有效的大模型结果。"}关闭或刷新页面会清除进度。${run.lastError ? ` 原因：${run.lastError}` : ""}` : "";
-  $("#resume-description").textContent = detail; $("#report-retry-copy").textContent = detail;
-  $("#view-partial-button").disabled = !state.partialReport;
+  $("#resume-description").textContent = detail;
 }
 async function analyze(mode = "model", resume = false) {
   if (!state.conversation?.message_count) { notify("请先生成聊天预览，至少保留一条消息。", true); return; }
   if (!$("#consent").checked) { notify("请先确认双方同意本次分析。", true); return; }
+  if (mode === "rules" && state.sourceReport) { setStep(2); return; }
   if (mode === "model") {
     if (state.plan === "pro" && (!proAvailable() || !state.custom.apiKey)) { openModelSettings(); return; }
-    if (state.plan === "free" && !freeAvailable()) { await analyze("rules"); return; }
+    if (state.plan !== "pro" && !freeAvailable()) { notify("当前所选模型无法使用，可以继续使用基础画像或选择其他模型。", true); return; }
     if (modelIsRemote() && !$("#remote-consent").checked) { notify("所选模型需要远程处理，请确认允许发送保留的脱敏片段。", true); $("#remote-consent").focus(); return; }
   }
   if (mode === "model" && state.plan === "free") state.freeModelIssue = null;
@@ -905,20 +928,22 @@ async function analyze(mode = "model", resume = false) {
   await busy(mode === "rules" ? "正在整理基础线索" : "正在生成有依据的双方画像", mode === "rules" ? "在浏览器后台扫描全部保留的聊天，提取明确偏好。此模式不调用 LLM。" : "按会话整理上下文，再提取事件、核对原话，最后归纳跨会话的行为与偏好。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
     await flushMessageEdits(); checkAbort(signal);
-    if (mode === "rules" || fresh) invalidateAnalysis();
+    const hadReport = Boolean(state.sourceReport), hadGifts = Boolean(state.latestReport?.gifts);
     if (mode === "rules") {
       const report = await workerCall("analyze", {}, { signal }); checkAbort(signal);
       if (generation !== state.generation) return;
       state.modelRun = null; acceptReport(report); setStep(2);
       notify("基础线索已整理完成。本次使用浏览器规则，没有调用 LLM；你可以确认偏好、继续选礼，或返回使用模型深入分析。"); return;
     }
-    const settings = state.plan === "pro" ? state.config.pro : state.config.free;
+    const settings = state.plan === "pro" ? state.config.pro : state.config?.free || {};
     if (fresh) {
-      const baseline = await workerCall("analyze", {}, { signal }); checkAbort(signal);
-      state.partialReport = baseline;
+      if (!hadReport) {
+        const baseline = await workerCall("analyze", {}, { signal }); checkAbort(signal);
+        acceptReport(baseline);
+      }
       const full = ($("#analysis-scope")?.value || "priority") === "all";
       state.modelRun = { signature: modelSignature(), cursor: 0, completed: 0, failedCursors: [], failedCount: 0, totalBatches: 0, splits: 0, done: false, finished: false, synthesisDone: false, synthesisRoles: {}, lastError: "", ...modelIdentity(),
-        options: { pipeline: "events-v2", selection: full ? "all" : "priority", max_batches: full ? 131072 : settings.max_batches || 12, max_chars: settings.max_batch_chars || (modelIsRemote() ? 5000 : 1800), max_messages: settings.max_batch_messages || (modelIsRemote() ? 24 : 8) } };
+        options: { pipeline: "events-v2", selection: full ? "all" : "priority", max_batches: full ? 131072 : settings.max_batches || 12, max_chars: modelIsRemote() ? settings.max_batch_chars || 5000 : Math.min(settings.max_batch_chars || 1800,1800), max_messages: modelIsRemote() ? settings.max_batch_messages || 24 : Math.min(settings.max_batch_messages || 8,8) } };
     }
     const run = state.modelRun;
     let report = null, interrupted = false, synthesisError = null, consecutiveFailures = 0;
@@ -930,10 +955,18 @@ async function analyze(mode = "model", resume = false) {
       }
       return status;
     }
+    if (state.edits.length && !hadGifts) {
+      const recipient = $("#gift-recipient").value;
+      const report = await workerCall("review", { edits:state.edits, recipient }, {signal});
+      checkAbort(signal); state.reviewedCache = {report, recipient}; state.acceptedEdits = [...state.edits];
+    }
     try {
       // The probe contains synthetic text only, and must complete before the
       // first private fragment is handed to the default model.
       if (!modelIsRemote()) { const engine = await localEngine(signal); checkAbort(signal); run.preflight = engine.preflight || null; }
+      if (!run.started) {
+        await workerCall("reset-model-plan", {}, {signal}); checkAbort(signal); run.started = true;
+      }
       run.cursor = 0; run.done = false;
       while (!run.done) {
         checkAbort(signal);
@@ -1001,16 +1034,27 @@ async function analyze(mode = "model", resume = false) {
       throw new Error(run.completed ? `模型部分步骤未完成：${run.lastError.replace(/[。.!！]+$/u, "")}。已保留此前核验的线索。` : `模型未完成：${run.lastError.replace(/[。.!！]+$/u, "")}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`);
     }
     finally {
-      if (generation === state.generation && run === state.modelRun) {
+      if (generation === state.generation && run === state.modelRun && (run.completed || !hadReport && run.started)) {
         report = await workerCall("finalize-model", { model_name: run.model, provider: run.provider, interrupted: interrupted || Boolean(run.failedCount) || Boolean(synthesisError), synthesis_failed: Boolean(synthesisError) });
         if (generation === state.generation && run === state.modelRun) {
           run.completed = report.semantic?.successful_batches ?? run.completed;
           run.failedCount = report.semantic?.failed_batches ?? run.failedCount;
           run.totalBatches = report.semantic?.total_batches ?? run.totalBatches;
-          acceptReport(report, fresh); refreshModelOptions();
+          acceptReport(report, false); clearTimeout(state.reviewTimer);
+          const recipient = $("#gift-recipient").value, edits = [...state.edits];
+          if (hadGifts) {
+            const result = await workerCall("recommend", {gift:giftPayload(), edits, catalog:state.catalog || []});
+            if (generation !== state.generation) return;
+            state.latestReport = result.report; state.reviewedCache = {report:result.report,recipient}; renderGifts(result.gifts);
+          } else if (edits.length) {
+            const reviewed = await workerCall("review", {edits,recipient});
+            if (generation !== state.generation) return;
+            state.reviewedCache = {report:reviewed,recipient};
+          }
+          state.acceptedEdits = edits; refreshModelOptions();
           if (!signal.aborted) setStep(2);
         }
-      }
+      } else if (generation === state.generation && run === state.modelRun && !signal.aborted) { setStep(2); }
     }
     const missing = run.failedCount;
     if (!run.completed && missing) notify(`模型未完成：${(run.lastError || "尚未取得有效的结构化结果").replace(/[。.!！]+$/u, "")}。下方是基础线索预览，尚未生成 LLM 画像。可以重试或切换模型。`, true, () => analyze("model", true));
@@ -1039,7 +1083,7 @@ function queueReview() {
 }
 function addEdits(edits) {
   if (state.edits.length + edits.length > 190) throw new Error("本次修改较多，请先导出当前报告，再重新开始分析。");
-  state.edits.push(...edits); invalidateGifts(); queueReview();
+  state.edits = [...state.edits, ...edits]; invalidateGifts(); queueReview();
 }
 function addEdit(edit) { addEdits([edit]); }
 async function recommend(event) {
@@ -1051,9 +1095,14 @@ async function recommend(event) {
   if (gift.deliver_by && gift.deliver_by < today) { notify("最晚送达日期已过去，请选择今天或未来日期。", true); return; }
   await busy("正在为这份心意找礼物", "结合收礼人的偏好、预算和忌讳重新筛选。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
-    const edits = state.edits.map(edit => ({ ...edit }));
+    const draft = giftDraft(gift.recipient);
+    const additions = [...draft.selected.values()];
+    if (draft.wish.trim()) additions.push({role:gift.recipient,action:"add",kind:"want",label:draft.wish.trim()});
+    const edits = [...state.edits,...additions];
+    if (edits.length > 200) throw new Error("本次画像修改已达到 200 项。");
     const result = await workerCall("recommend", { gift, edits, ...(state.catalog ? { catalog: state.catalog } : {}) }, { signal });
     if (generation !== state.generation) return;
+    state.edits = edits; draft.wish = ""; draft.selected.clear();
     state.latestReport = result.report || { ...reviewedReport(), gifts: result.gifts };
     state.reviewedCache = { report: state.latestReport, recipient: gift.recipient }; state.acceptedEdits = edits;
     renderRecipient(); renderQuestions(); renderGifts(result.gifts || state.latestReport.gifts || {});
@@ -1193,14 +1242,9 @@ function bindEvents() {
       invalidateAnalysis(); await loadPage(state.page); toast("双方身份已交换，请再次核对。");
     });
   });
-  $("#analyze-button").addEventListener("click", () => analyze(state.plan === "free" && (!freeAvailable() || state.freeModelIssue) ? "rules" : "model"));
-  $("#rules-preview-button").addEventListener("click", () => analyze("rules"));
+  $("#analyze-button").addEventListener("click", () => analyze("rules"));
+  $("#analyze-model-button").addEventListener("click", () => analyze("model", Boolean(state.modelRun && !state.modelRun.finished)));
   $("#analysis-scope").addEventListener("change", refreshModelOptions);
-  $("#retry-free-model").addEventListener("click", () => analyze("model", true));
-  $("#resume-model-button").addEventListener("click", () => analyze("model", true));
-  $("#retry-from-report").addEventListener("click", () => analyze("model", true));
-  $("#continue-with-report").addEventListener("click", () => setStep(3));
-  $("#view-partial-button").addEventListener("click", () => { if (state.partialReport) { if (!state.sourceReport) acceptReport(state.partialReport); setStep(2); } });
   $("#cancel-task").addEventListener("click", cancelTask);
   document.addEventListener("keydown", event => { if (state.busy && event.key === "Escape") { event.preventDefault(); cancelTask(); } });
   $("#open-model-settings").addEventListener("click", openModelSettings); $("#change-model").addEventListener("click", openModelSettings);
@@ -1219,9 +1263,14 @@ function bindEvents() {
   });
   $("#activate-pro").addEventListener("click", activatePro);
   $$(".step[data-step]").forEach(button => button.addEventListener("click", () => setStep(Number(button.dataset.step))));
-  $("#to-gifts").addEventListener("click", () => setStep(3)); $("#back-to-profiles").addEventListener("click", () => setStep(2));
+  $("#to-gifts").addEventListener("click", () => setStep(3)); $("#to-gifts-bottom").addEventListener("click", () => setStep(3)); $("#back-to-profiles").addEventListener("click", () => setStep(2));
   $("#save-preference").addEventListener("click", savePreference);
   $("#edit-preference-label").addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); savePreference(); } });
+  $("#gift-wish").addEventListener("input", () => {
+    const draft = giftDraft($("#gift-recipient").value); draft.wish = $("#gift-wish").value;
+    $("#apply-gift-review").disabled = !draft.selected.size && !draft.wish.trim();
+    invalidateGifts();
+  });
   $("#gift-form").addEventListener("submit", recommend);
   $("#gift-form").addEventListener("input", () => { if (state.latestReport) invalidateGifts(); });
   $("#gift-form").addEventListener("change", () => { if (state.latestReport) invalidateGifts(); });
@@ -1249,6 +1298,7 @@ function bindEvents() {
 async function loadConfig() {
   try {
     state.config = await api("/api/config"); state.configError = null;
+    if (teamAvailable() && !state.sourceReport && state.plan === "free") state.plan = "hosted";
     const providers = list(state.config.pro?.custom_providers);
     if (providers.length) replace("#custom-provider", ...providers.map(provider => node("option", { value: provider.id, text: provider.name || provider.id })));
     const first = providers.find(provider => provider.id === state.custom.provider) || providers[0];

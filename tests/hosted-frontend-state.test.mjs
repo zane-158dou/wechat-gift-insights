@@ -36,16 +36,158 @@ function deferred() { let resolve, reject; const promise = new Promise((res, rej
 const tick = () => new Promise(resolve => queueMicrotask(resolve));
 const visibleText = item => typeof item === 'string' ? item : [item?.textContent, ...(item?.children || []).map(visibleText)].filter(Boolean).join(' ');
 
-test('free users without WebGPU get a usable and honestly labelled primary action', async () => {
+async function importedPage(text = '我：我想买露营灯。\n对方：我喜欢手冲咖啡。\n对方：我想买便携磨豆机。\n对方：我喜欢绿茶。\n对方：我已经有手冲壶。') {
   const h = harness();
-  h.run("state.config = {free:{available:true,requires_webgpu:true,mode:'browser'},pro:{mode:'trial',available:true}}; state.conversation={message_count:2}; refreshModelOptions(); bindEvents();");
-  assert.equal(h.element('#analyze-button').disabled, false);
-  assert.equal(h.element('#analyze-button').textContent, '生成免费基础报告');
-  assert.match(h.element('#model-description').textContent, /基础分析使用规则，不调用大模型/);
-  h.run('analyze = mode => {globalThis.calledMode = mode;}');
-  h.element('#analyze-button').handlers.get('click')();
-  assert.equal(h.context.calledMode, 'rules');
-  assert.match(h.element('#pro-plan-state').textContent, /暂不收费/);
+  const session = new AnalysisSession();
+  await session.dispatch('inspect', { format: 'txt', text });
+  const imported = await session.dispatch('import', {self_name:'我', partner_name:'对方'});
+  Object.assign(h.context, { session, imported, modelCalls: [] });
+  h.element('#gift-recipient').value = 'partner';
+  h.element('#gift-budget').value = '300';
+  h.element('input[name="occasion"]:checked').value = '生日';
+  h.element('#consent').checked = true;
+  h.run(`state.config = {free:{available:true,requires_webgpu:true,mode:'browser',cloud_configured:true},pro:{mode:'trial',available:true},user:{signed_in:false}};
+    state.conversation = imported.summary; state.preview = imported.preview; navigator.gpu = {};
+    workerCall = (type, payload) => session.dispatch(type, payload);
+    loadDefaultRuntime = async () => {modelCalls.push('device'); throw new Error('test device failure')};
+    api = async () => {modelCalls.push('remote'); throw new Error('test remote failure')};
+    refreshModelOptions(); bindEvents();`);
+  return h;
+}
+
+test('the preview button generates rules profiles without a model on every configured tier', async () => {
+  for (const plan of ['free', 'hosted', 'pro']) {
+    const h = await importedPage();
+    h.context.selected = plan;
+    h.run("state.plan=selected; state.config.free.mode='cloud';state.config.user.signed_in=true;state.custom.apiKey='example-key';refreshModelOptions()");
+    await h.element('#analyze-button').handlers.get('click')();
+    assert.equal(h.run('state.sourceReport?.semantic.mode'), 'local-rules', plan);
+    assert.equal(h.run('state.step'), 2, plan);
+    assert.deepEqual(h.context.modelCalls, []);
+  }
+});
+
+test('cloud sign-in, device download and remote consent match the explicitly selected model', async () => {
+  const h = await importedPage();
+  await h.run("analyze('rules')");
+  h.run("refreshModelOptions()");
+  assert.equal(h.element('#hosted-signin').classList.contains('hidden'), false);
+  assert.match(h.element('#model-description').textContent, /278\s*MB/i);
+  h.run("state.config.free.cloud_configured=false;refreshModelOptions()");
+  assert.equal(h.element('#hosted-signin').classList.contains('hidden'), true);
+  h.run("state.config.free.cloud_configured=true;state.config.free.mode='cloud';state.config.user.signed_in=true;state.plan='hosted';refreshModelOptions()");
+  assert.equal(h.element('#hosted-signin').classList.contains('hidden'), true);
+  assert.equal(h.element('#remote-consent-label').classList.contains('hidden'), false);
+  await h.run("analyze('model')");
+  assert.deepEqual(h.context.modelCalls, []);
+  h.element('#remote-consent').checked = true;
+  await h.run("analyze('model')");
+  assert.ok(h.context.modelCalls.includes('remote'));
+  assert.ok(!h.context.modelCalls.includes('device'));
+});
+
+const checkboxes = root => (root.children || []).flatMap(child =>
+  child?.attributes?.get('type') === 'checkbox' ? [child] : checkboxes(child));
+function check(input) {
+  input.checked = true;
+  input.handlers.get('change')();
+}
+
+test('gift review shows at most two attributed positive quotes and confirms both through recommendation and export', async () => {
+  const h = await importedPage();
+  await h.run("analyze('rules');");
+  h.run('setStep(3)');
+  const candidates = h.element('#gift-candidates');
+  assert.equal(checkboxes(candidates).length, 2);
+  assert.match(visibleText(candidates), /我想买便携磨豆机/);
+  assert.doesNotMatch(visibleText(candidates), /我想买露营灯|我已经有手冲壶/);
+  assert.ok(checkboxes(candidates).every(input => !input.checked));
+  await h.run('recommend()');
+  assert.equal(h.run('state.latestReport.gifts.ideas.length'), 0);
+  for (const input of checkboxes(candidates)) check(input);
+  await h.run('recommend()');
+  const result = h.run('state.latestReport');
+  assert.equal(result.profiles.partner.preferences.filter(p => p.level === 'user_confirmed').length, 2);
+  assert.ok(result.gifts.ideas.some(item => item.title.includes('磨豆机')));
+  assert.ok(result.gifts.excluded_terms.includes('手冲壶'));
+  assert.doesNotMatch(visibleText(h.element('#gift-results').children[0]), /0 件商品/);
+  h.run("download=content=>{globalThis.saved=JSON.parse(content)}");
+  await h.run("exportReport('json')");
+  assert.equal(h.context.saved.gifts.recipient, 'partner');
+  assert.ok(h.context.saved.gifts.ideas.some(item => item.evidence.some(e => e.quote.includes('我想买便携磨豆机'))));
+});
+
+test('gift selection and typed wishes follow the recipient and survive a failed recommendation', async () => {
+  const h = await importedPage('我：我想买露营灯。\n对方：今天放晴了。');
+  await h.run("analyze('rules')");
+  h.run('setStep(3)');
+  assert.equal(checkboxes(h.element('#gift-candidates')).length, 0);
+  const wish = h.element('#gift-wish');
+  wish.value = '陶艺体验'; wish.handlers.get('input')?.();
+  const role = h.element('#gift-recipient');
+  role.value = 'self'; role.handlers.get('change')();
+  assert.equal(h.element('#gift-wish').value, '');
+  assert.match(visibleText(h.element('#gift-candidates')), /我想买露营灯/);
+  check(checkboxes(h.element('#gift-candidates'))[0]);
+  role.value = 'partner'; role.handlers.get('change')();
+  assert.equal(wish.value, '陶艺体验');
+  h.run("state.catalog={products:[{url:'invalid'}]}");
+  await h.run('recommend()');
+  assert.equal(h.run('state.edits.length'), 0);
+  assert.equal(wish.value, '陶艺体验');
+  h.run("state.catalog=null");
+  await h.run('recommend()');
+  const result = h.run('state.latestReport');
+  const confirmed = result.profiles.partner.preferences.find(p => p.label === '陶艺体验');
+  assert.equal(confirmed.kind, 'want');
+  assert.equal(confirmed.evidence.length, 0);
+  assert.ok(result.gifts.ideas.some(item => item.title === '陶艺体验'));
+  assert.ok(result.profiles.self.preferences.every(p => p.level !== 'user_confirmed'));
+  role.value = 'self'; role.handlers.get('change')();
+  assert.equal(checkboxes(h.element('#gift-candidates'))[0].checked, true);
+});
+
+test('optional model failures and a return to preview keep the reviewed report and gift usable', async () => {
+  const h = await importedPage();
+  await h.run("analyze('rules')");
+  h.run("addEdit({role:'partner',action:'add',kind:'want',label:'便携磨豆机'})");
+  await h.run("analyze('model')");
+  assert.equal(h.run("reviewedReport().profiles.partner.preferences.find(p=>p.label==='便携磨豆机').level"), 'user_confirmed');
+  await h.run('recommend()');
+  const before = h.run('state.latestReport.gifts');
+  assert.ok(before.ideas.some(item => item.title.includes('磨豆机')));
+  h.run("setStep(2);setStep(1)");
+  await h.element('#analyze-button').handlers.get('click')();
+  assert.equal(h.run("reviewedReport().profiles.partner.preferences.find(p=>p.label==='便携磨豆机').level"), 'user_confirmed');
+  h.run("download=content=>{globalThis.saved=JSON.parse(content)}");
+  await h.run("exportReport('json')");
+  assert.deepEqual([...h.context.saved.gifts.excluded_terms], [...before.excluded_terms]);
+  assert.equal(h.context.saved.gifts.ideas.length, before.ideas.length);
+});
+
+test('a paused AI upgrade retains the current gift and a successful retry reapplies existing edits and exclusions', async () => {
+  const h = await importedPage(), started = deferred(), response = deferred();
+  Object.assign(h.context, { started, response });
+  await h.run("analyze('rules')");
+  h.run("addEdit({role:'partner',kind:'want',action:'add',label:'陶艺体验'});");
+  h.element('#gift-exclude').value = '香薰';
+  await h.run('recommend()');
+  h.run("localEngine = async () => ({complete: async () => {started.resolve();return response.promise}})");
+  const upgrading = h.run("analyze('model')");
+  await started.promise;
+  assert.equal(h.run("reviewedReport()?.profiles.partner.preferences.some(p=>p.label==='陶艺体验'&&p.level==='user_confirmed')"), true);
+  h.run('cancelTask()');
+  response.resolve({events:[]});
+  await upgrading;
+  assert.ok(h.run("state.latestReport?.gifts.ideas.some(i=>i.title==='陶艺体验')"));
+  h.run("download=content=>{globalThis.saved=JSON.parse(content)}");
+  await h.run("exportReport('json')");
+  assert.ok(h.context.saved.gifts?.ideas.some(i=>i.title==='陶艺体验'));
+  h.run("localEngine=async()=>({complete:async(_input,{task})=>task==='synthesis'?{profiles:Object.fromEntries(['self','partner'].map(role=>[role,{behavior_patterns:[],gifting_style:[],personality_hypotheses:[]}]))}:{events:[]}})");
+  await h.run("analyze('model',true)");
+  assert.equal(h.run('state.modelRun.finished'), true, JSON.stringify(h.run('state.modelRun')));
+  assert.ok(h.run("state.latestReport.gifts.ideas.some(i=>i.title==='陶艺体验')"));
+  assert.ok(h.run("state.latestReport.gifts.excluded_terms.includes('香薰')"));
 });
 
 test('switching from a ZIP upload to pasted text restores a valid format and upload limits', () => {

@@ -1,0 +1,40 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: hosted/package-lock.json
+      - run: python -m unittest discover -s tests
+        env:
+          PYTHONUTF8: '1'
+      - run: npm ci
+        working-directory: hosted
+      - run: npm test
+        working-directory: hosted
+      - run: node eval/run.mjs --mode gold-replay --profile browser --selection priority --strict
+      - run: node eval/run.mjs --mode gold-replay --profile browser --selection all --strict
+      - run: npm run build
+        working-directory: hosted
+      - run: npm run check:build
+        working-directory: hosted

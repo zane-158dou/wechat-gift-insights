@@ -1,10 +1,11 @@
 {
   "name": "wechat-gift-insights-hosted",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "db:generate": "drizzle-kit generate",
     "check:build": "node validate-build.mjs",
     "dev": "node dev.mjs",
     "test": "node --test ../tests/hosted-*.test.mjs"
@@ -13,6 +14,8 @@
     "@mlc-ai/web-llm": "0.2.89"
   },
   "devDependencies": {
+    "drizzle-kit": "0.31.10",
+    "drizzle-orm": "0.45.2",
     "esbuild": "0.25.12"
   }
 }

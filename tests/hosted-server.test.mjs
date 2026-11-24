@@ -11,7 +11,7 @@ const response=()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',m
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
   assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
-  assert.equal(body.version,'0.6.1');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
+  assert.equal(body.version,'0.7.0');assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
 test('public cloud default cannot consume owner key anonymously',async()=>{
