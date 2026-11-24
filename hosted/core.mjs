@@ -708,13 +708,21 @@ export function publicReport(report){
   }return clone(output);
 }
 function validateEdits(edits){if(!Array.isArray(edits)||edits.length>200)throw new Error('画像修改须为数组，最多 200 项。');return edits.map(e=>{if(!record(e)||!ROLES.includes(e.role)||!['add','remove'].includes(e.action)||!KINDS.includes(e.kind)||typeof e.label!=='string'||!e.label.trim()||e.label.length>70||/[<>\[\]\r\n]/u.test(e.label)||anonymize(e.label)!==e.label.trim()||!keyword(e.label))throw new Error('画像修改需要有效的发言人、动作、种类和简短标签。');return {...e,label:e.label.trim()};});}
-export function reviewReport(source,edits=[],recipient='partner'){
+const reviewKey = (role, kind, label) => JSON.stringify([role,kind,keyword(label)]);
+export function reviewReport(source,edits=[],recipient='partner',confirmedEvidence=new Map()){
   if(!ROLES.includes(recipient))throw new Error('请选择有效的收礼人。');const report=clone(source);delete report.gifts;
   report.gift_request={...(report.gift_request||{}),recipient};const changes=validateEdits(edits);
   for(const change of changes){const profile=report.profiles[change.role],matches=profile.preferences.filter(p=>p.kind===change.kind&&keyword(p.label)===keyword(change.label));
     const unresolvedMatch=(profile.unresolved_constraints||[]).find(c=>c.kind===change.kind&&keyword(c.label)===keyword(change.label));
     profile.unresolved_constraints=(profile.unresolved_constraints||[]).filter(c=>!(c.kind===change.kind&&keyword(c.label)===keyword(change.label)));
-    profile.preferences=profile.preferences.filter(p=>!matches.includes(p));if(change.action==='add'){const previous=matches.find(p=>p.status==='active')||matches[0]||unresolvedMatch;profile.preferences.push({label:change.label,kind:change.kind,level:'user_confirmed',source:'user',status:'active',support_count:previous?.support_count||previous?.evidence?.length||0,last_seen:previous?.last_seen||previous?.evidence?.[0]?.timestamp||null,evidence:previous?.evidence||[],counter_evidence:previous?.counter_evidence||[]});}
+    profile.preferences=profile.preferences.filter(p=>!matches.includes(p));
+    if(change.action==='add'){
+      const previous=matches.find(p=>p.status==='active')||matches[0]||unresolvedMatch;
+      const retained=confirmedEvidence.get(reviewKey(change.role,change.kind,change.label));
+      const evidence=distinctEvidence([...(previous?.evidence||[]),...(retained?.evidence||[])],12);
+      const counter=distinctEvidence([...(previous?.counter_evidence||[]),...(retained?.counter_evidence||[])],12);
+      profile.preferences.push({label:change.label,kind:change.kind,level:'user_confirmed',source:'user',status:'active',support_count:Math.max(previous?.support_count||0,evidence.length),last_seen:previous?.last_seen||evidence[0]?.timestamp||null,evidence,counter_evidence:counter});
+    }
   }
   if(changes.length){for(const profile of Object.values(report.profiles))for(const field of ['behavior_patterns','personality_hypotheses','gifting_style'])profile[field]=[];report.semantic.synthesis={status:'cleared_after_review',reason:'画像已修改，旧的模型归纳已清除。'};}
   return enrichReport(report);
@@ -916,10 +924,17 @@ export function reportMarkdown(report){
 
 /** The Worker is the only owner of this session. All public returns are bounded. */
 export class AnalysisSession{
-  constructor({onProgress=()=>{}}={}){this.onProgress=onProgress;this.pending=null;this.conversation=null;this.baseReport=null;this.latestReport=null;this.plan=null;this.revision=0;this.analysisRun=0;this.cancelledIds=new Set();this.dirtyModel=false;this.modelIdentity={};this.edits=[];this.recipient='partner';this.synthesisLedgers=null;this.synthesisRole=null;}
+  constructor({onProgress=()=>{}}={}){this.confirmedEvidence=new Map();this.onProgress=onProgress;this.pending=null;this.conversation=null;this.baseReport=null;this.latestReport=null;this.plan=null;this.revision=0;this.analysisRun=0;this.cancelledIds=new Set();this.dirtyModel=false;this.modelIdentity={};this.edits=[];this.recipient='partner';this.synthesisLedgers=null;this.synthesisRole=null;}
   requireConversation(){if(!this.conversation)throw new Error('请先导入并确认聊天双方。');return this.conversation;}
   requireReport(){if(!this.baseReport)throw new Error('请先完成画像分析。');return this.baseReport;}
-  resetAnalysis(){this.baseReport=null;this.latestReport=null;this.plan=null;this.dirtyModel=false;this.edits=[];this.recipient='partner';this.synthesisLedgers=null;this.synthesisRole=null;this.modelIdentity={};this.revision++;this.analysisRun++;}
+  resetAnalysis(){this.confirmedEvidence.clear();this.baseReport=null;this.latestReport=null;this.plan=null;this.dirtyModel=false;this.edits=[];this.recipient='partner';this.synthesisLedgers=null;this.synthesisRole=null;this.modelIdentity={};this.revision++;this.analysisRun++;}
+  saveReview(report,edits,recipient){
+    this.latestReport=report;this.edits=edits;this.recipient=recipient;
+    this.confirmedEvidence.clear();
+    for(const role of ROLES)for(const pref of report.profiles[role].preferences){
+      if(pref.level==='user_confirmed')this.confirmedEvidence.set(reviewKey(role,pref.kind,pref.label),{evidence:pref.evidence,counter_evidence:pref.counter_evidence});
+    }
+  }
   preview({offset=0,limit=30}={}){const conversation=this.requireConversation();offset=boundedInteger(offset,0,0,1000000);limit=boundedInteger(limit,30,1,LIMITS.preview_page);return {messages:conversation.messages.slice(offset,offset+limit).map(m=>({...m,text:m.text.slice(0,4000),text_truncated:m.text.length>4000,full_length:m.text.length})),total:conversation.messages.length,offset,limit,summary:conversationSummary(conversation)};}
   async ensureModelReport(options={}){
     this.requireReport();if(this.plan&&this.dirtyModel){const run=++this.analysisRun,revision=this.revision,observations=[...this.plan.results.values()].filter(r=>!r.failed).flatMap(r=>r.observations),semantic=modelCoverage(this.plan,this.conversation,this.modelIdentity);
@@ -952,7 +967,11 @@ export class AnalysisSession{
       }
       if(type==='model-status')return semanticPlanStatus(this.plan);
       if(type==='reset-model-plan'){
-        this.requireConversation();this.resetAnalysis();const revision=this.revision,run=++this.analysisRun;this.baseReport=await analyzeConversation(this.conversation,{onProgress:progress,cancelled:()=>cancelled()||revision!==this.revision||run!==this.analysisRun});return publicReport(this.baseReport);
+        if(!this.baseReport)return this.dispatch('analyze',{},context);
+        // Keep the last usable report and its gifts until the new model returns.
+        this.revision++;this.analysisRun++;this.plan=null;this.dirtyModel=false;
+        this.modelIdentity={};this.synthesisLedgers=null;this.synthesisRole=null;
+        return publicReport(this.baseReport);
       }
       if(type==='next-model-batch'){
         this.requireReport();let cursor=boundedInteger(payload.cursor,0,0,131072);
@@ -992,10 +1011,20 @@ export class AnalysisSession{
       if(type==='finalize-model'){
         this.modelIdentity={model_name:clean(payload.model_name),provider:clean(payload.provider),interrupted:Boolean(payload.interrupted)};const report=await this.ensureModelReport({onProgress:progress,cancelled});if(this.plan){const synthesis=report.semantic.synthesis;Object.assign(report.semantic,modelCoverage(this.plan,this.conversation,this.modelIdentity),{synthesis});}if(payload.synthesis_failed||payload.interrupted&&(report.semantic.synthesis?.status==='pending'||Object.values(report.semantic.synthesis?.roles||{}).some(r=>r.status==='pending'))){const roles=Object.fromEntries(Object.entries(report.semantic.synthesis?.roles||{}).map(([role,state])=>[role,state.status==='pending'?{...state,status:'failed'}:state]));report.semantic.synthesis={...report.semantic.synthesis,roles,status:Object.values(roles).some(r=>r.status==='complete')?'partial':'failed',reason:'模型归纳未完成，已保留核验过的线索，可以继续重试。'};}enrichReport(report);return publicReport(report);
       }
-      if(type==='review'){this.edits=validateEdits(payload.edits||[]);this.recipient=payload.recipient||'partner';this.latestReport=reviewReport(this.requireReport(),this.edits,this.recipient);return publicReport(this.latestReport);}
-      if(type==='recommend'){const base=this.requireReport(),edits=payload.edits??this.edits;this.edits=validateEdits(edits);this.recipient=payload.gift?.recipient||this.recipient;const reviewed=reviewReport(base,this.edits,this.recipient),result=recommendForReport(reviewed,{...payload.gift,recipient:this.recipient},payload.catalog||[]);this.latestReport=result.report;return {report:publicReport(result.report),gifts:result.gifts};}
+      if(type==='review'){
+        const edits=validateEdits(payload.edits||[]),recipient=payload.recipient||'partner';
+        this.saveReview(reviewReport(this.requireReport(),edits,recipient,this.confirmedEvidence),edits,recipient);
+        return publicReport(this.latestReport);
+      }
+      if(type==='recommend'){
+        const edits=validateEdits(payload.edits??this.edits),recipient=payload.gift?.recipient||this.recipient;
+        const reviewed=reviewReport(this.requireReport(),edits,recipient,this.confirmedEvidence);
+        const result=recommendForReport(reviewed,{...payload.gift,recipient},payload.catalog||[]);
+        this.saveReview(result.report,edits,recipient);
+        return {report:publicReport(result.report),gifts:result.gifts};
+      }
       if(type==='export'){
-        const edits=payload.edits??this.edits;if(JSON.stringify(edits)!==JSON.stringify(this.edits)){this.edits=validateEdits(edits);this.latestReport=reviewReport(this.requireReport(),this.edits,this.recipient);}const report=publicReport(this.latestReport||this.requireReport()),json=payload.format==='json';return {filename:'wechat-gift-report.'+(json?'json':'md'),mime:json?'application/json;charset=utf-8':'text/markdown;charset=utf-8',content:json?JSON.stringify(report,null,2):reportMarkdown(report)};
+        const edits=payload.edits??this.edits;if(!this.latestReport||JSON.stringify(edits)!==JSON.stringify(this.edits)){const changes=validateEdits(edits);this.saveReview(reviewReport(this.requireReport(),changes,this.recipient,this.confirmedEvidence),changes,this.recipient);}const report=publicReport(this.latestReport||this.requireReport()),json=payload.format==='json';return {filename:'wechat-gift-report.'+(json?'json':'md'),mime:json?'application/json;charset=utf-8':'text/markdown;charset=utf-8',content:json?JSON.stringify(report,null,2):reportMarkdown(report)};
       }
       if(type==='profile-page'){const report=this.latestReport||this.requireReport(),role=payload.role||'partner';if(!ROLES.includes(role))throw new Error('请选择有效人物。');const offset=boundedInteger(payload.offset,0,0,50000),limit=boundedInteger(payload.limit,30,1,100);return {role,total:report.profiles[role].preferences.length,offset,preferences:clone(report.profiles[role].preferences.slice(offset,offset+limit))};}
       throw new Error('不支持的操作。');

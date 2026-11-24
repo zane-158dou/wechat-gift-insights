@@ -2956,3 +2956,15 @@ h1>span {
 .model-live-status { min-height:1.6rem; color:#164d51; font-size:1rem; font-variant-numeric:tabular-nums; }
 .coverage-warning { padding:.8rem 1rem; background:#fff6dc; border-radius:10px; color:#64470b; }
 @media (max-width:540px) { .event-facts { grid-template-columns:1fr; gap:.2rem; } .event-facts dd { margin-bottom:.55rem; } }
+
+.profile-next,.hosted-signin { margin: 1rem 0; }
+.profile-next .field-hint { margin-top: .5rem; }
+.ai-options { margin-bottom: 1.25rem; }
+.ai-options > summary { cursor:pointer; font-weight:600; }
+.ai-options[open] > summary { margin-bottom:1rem; }
+.gift-review { margin:1rem 0; padding:1rem; border:1px solid var(--line,#ded7ca); border-radius:12px; }
+.gift-review legend { padding:0 .4rem; font-weight:600; }
+.gift-candidate { display:flex; align-items:flex-start; gap:.65rem; margin:.5rem 0; padding:.7rem; border:1px solid var(--line,#ded7ca); border-radius:8px; cursor:pointer; }
+.gift-candidate input { flex:0 0 auto; margin:.25rem 0; }
+.gift-candidate small { display:block; line-height:1.5; overflow-wrap:anywhere; }
+.gift-review .field { margin:1rem 0; }

@@ -20,11 +20,44 @@ function messagesForTask(messages,task){
   return copy;
 }
 
+// Ask the small device model to point at a line. Only the application can
+// supply the citation and speaker associated with that line.
+function deviceEventTask(messages){
+  const input=JSON.parse(messages.find(m=>m.role==='user').content);
+  if(!Array.isArray(input.messages))throw fail('片段消息格式无效。','MODEL_INPUT_INVALID','preparing',false);
+  const lines=[];
+  for(const message of input.messages){
+    for(const sentence of message.text.match(/[^。！？!?\n]+[。！？!?]?/gu)||[]){
+      // A standalone question supplies context, never evidence of the asker's own wish.
+      const question=/[？?]$/u.test(sentence.trim())&&!/[，,；;]/u.test(sentence);
+      for(const chunk of sentence.match(/[\s\S]{1,70}/gu)||[]){
+        if(chunk.trim())lines.push({id:message.id,role:message.role,quote:chunk.trim(),contextOnly:question||Boolean(message.context_only)});
+      }
+    }
+  }
+  const system='你是中文聊天标注员。逐行读双人聊天，只标本人想要(want)、喜欢(like)、不喜欢(avoid)、已经有(owns)的东西或送礼方式(style)、经历(experience)。line 填原句行号，label 从该句逐字复制具体物品名或行为。明确表达填 explicit，推测填 inferred，过往填 historical。忽略提问、转述、玩笑和仅供参考的行。最多4项，无证据填空数组。示例：第2行「我想买保温杯。」输出 {"events":[{"line":2,"kind":"want","label":"保温杯","stance":"explicit"}]}。只输出 JSON。';
+  const numbered=lines.map((line,i)=>JSON.stringify([i+1,line.role,line.quote,...(line.contextOnly?['仅供参考']:[])])).join('\n');
+  const schema=JSON.parse(schemaForTask('events'));
+  const base=schema.properties.events.items.properties;
+  const eligible=lines.flatMap((line,i)=>line.contextOnly?[]:[i+1]);
+  schema.properties.events.items={type:'object',properties:{line:eligible.length?{type:'integer',enum:eligible}:{type:'integer'},kind:base.kind,label:base.label,stance:base.stance},required:['line','kind','label','stance'],additionalProperties:false};
+  return {lines,schema:JSON.stringify(schema),messages:[{role:'system',content:system},{role:'user',content:numbered||'没有可读取的句子。'}]};
+}
+function expandDeviceEvent(event,lines){
+  if(!Number.isInteger(event?.line)||event.line<1)return null;
+  const line=lines[event.line-1];
+  if(!line||line.contextOnly||typeof event.label!=='string'||!event.label.trim()||!line.quote.includes(event.label))return null;
+  return {role:line.role,kind:event.kind,label:event.label,stance:event.stance,context:'',behavior:'',outcome:'',
+    evidence:[{message_id:line.id,quote:line.quote}],counter_evidence:[]};
+}
+
 async function complete(payload,epoch,id){
-  const task=payload.task||'extract',schema=schemaForTask(task),started=Date.now();
+  const task=payload.task||'extract',started=Date.now();
   let maxTokens=payload.max_tokens??(task==='preflight'?128:task==='events'||task==='synthesis'?768:320),preflightExpanded=false;
   if(!Number.isInteger(maxTokens)||maxTokens<1||maxTokens>900)throw fail('模型输出长度参数无效。','MODEL_INPUT_INVALID','preparing',false);
-  const messages=messagesForTask(payload.messages,task);
+  const original=messagesForTask(payload.messages,task);
+  const deviceTask=task==='events'?deviceEventTask(original):null;
+  const messages=deviceTask?.messages||original,schema=deviceTask?.schema||schemaForTask(task);
   let generatedChars=0,firstTokenMs=null,usage=null,generationAttempt=1;
   const progress=(phase,extra={})=>{if(epoch===operation)postMessage({id,type:'generation-progress',progress:{phase,elapsed_ms:Date.now()-started,generation_attempt:generationAttempt,generated_chars:generatedChars,...extra}});};
   const checkCancelled=()=>{if(epoch!==operation)throw fail('分析已取消。','MODEL_CANCELLED','cancelled',false);};
@@ -88,6 +121,10 @@ async function complete(payload,epoch,id){
     try{result=JSON.parse(text);}catch{throw fail('本段未返回完整的结构化结果。已保留之前的结果，可以拆分本段继续。','MODEL_OUTPUT_INVALID','validating');}
     if(!hasModelResultShape(task,result))throw fail(task==='preflight'?'免费模型没有通过短任务预检，聊天尚未交给模型。':'模型结果格式不符合此阶段要求，可以拆分本段继续。',task==='preflight'?'MODEL_PREFLIGHT_FAILED':'MODEL_OUTPUT_INVALID','validating');
     if(task==='preflight')return {ok:true,scope:'synthetic-wish-json',elapsed_ms:Date.now()-started,first_token_ms:firstTokenMs,completion_tokens:Number.isFinite(usage?.completion_tokens)?usage.completion_tokens:null,decode_tokens_per_s:Number.isFinite(usage?.extra?.decode_tokens_per_s)?usage.extra.decode_tokens_per_s:null};
+    if(deviceTask){
+      const events=deviceTask.lines.some(line=>!line.contextOnly)?result.events.map(event=>expandDeviceEvent(event,deviceTask.lines)):[];
+      return JSON.stringify({events});
+    }
     return text;
   }
   throw fail('模型未完成此片段，可以重试或拆分本段继续。','MODEL_OUTPUT_INVALID');

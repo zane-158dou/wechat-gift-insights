@@ -84,22 +84,38 @@
           <div class="panel-topline"><div><span class="overline">分析前，最后看一眼</span><h3 id="preview-title">聊天预览</h3><p id="preview-summary" class="muted"></p></div><button id="swap-roles" class="button secondary small" type="button">交换双方身份</button></div>
           <p class="preview-note">只分析下方保留的内容。每条消息都可以改写、删除或更换发送者。</p>
           <div id="preview-messages" class="preview-messages"></div><div id="preview-pagination" class="pagination"></div>
-          <div class="analysis-options">
-            <div class="analysis-choice"><span class="overline">选好方式，即可开始</span><h3 id="model-choice-name">免费版 · 默认模型</h3><span id="model-badge" class="tag neutral">正在读取服务状态</span><p id="model-description" class="field-hint">正在检查本浏览器可用的分析方式。</p><button id="change-model" class="text-button" type="button">切换版本或模型</button><label id="remote-consent-label" class="checkbox-label hidden"><input id="remote-consent" type="checkbox"><span id="remote-consent-text">我同意将保留的脱敏片段发送至所选模型服务。</span></label></div>
-            <div class="analysis-actions"><label class="scope-label" for="analysis-scope">阅读范围</label><select id="analysis-scope" aria-describedby="analysis-scope-note"><option value="priority" selected>重点试读 · 最多 12 段（建议先试）</option><option value="all">完整分段分析 · 可能耗时较长</option></select><p id="analysis-scope-note" class="field-hint">先用少量片段验证模型能否完成画像；其余消息只做规则扫描。完整阅读可能涉及数百次本地推理。</p><button id="analyze-button" class="button primary" type="button" disabled>开始免费模型分析</button><button id="rules-preview-button" class="text-button" type="button">先看免费基础报告</button><button id="retry-free-model" class="text-button hidden" type="button">重试免费模型</button><p id="analysis-mode-hint" class="field-hint">基础线索使用浏览器规则，不含大模型语义理解。</p></div>
+          <div class="analysis-options basic-profile-action">
+            <p class="field-hint">浏览器用本地规则整理愿望、喜好和忌讳。无需登录、下载模型或上传聊天。</p>
+            <button id="analyze-button" class="button primary" type="button" disabled>生成基础画像</button>
           </div>
-          <div id="resume-analysis" class="resume-analysis hidden" role="status"><p id="resume-description"></p><button id="resume-model-button" class="button secondary small" type="button">继续模型分析</button><button id="view-partial-button" class="text-button" type="button">查看当前已完成报告</button></div>
         </section>
       </section>
 
       <section id="step-2" class="step-panel hidden" aria-labelledby="profile-title">
         <div class="section-heading"><div><p class="section-kicker">UNDERSTANDING, WITH EVIDENCE</p><h2 id="profile-title" tabindex="-1">这些线索，像你们吗？</h2><p>确认、修改或移除每条偏好，让礼物建议真正贴近对方。</p></div></div>
         <div id="analysis-summary" class="analysis-summary"></div>
-        <div id="report-retry" class="report-retry hidden"><p id="report-retry-copy"></p><button id="retry-from-report" class="button secondary small" type="button">重试模型分析</button><button id="continue-with-report" class="text-button" type="button">确认线索后继续选礼</button></div>
+        <div class="profile-next"><button id="to-gifts" class="button primary" type="button">去选礼物</button><p class="field-hint">也可以到选礼页，再核对收礼人说过的愿望。</p></div>
+        <details id="ai-options" class="panel ai-options">
+          <summary>用 AI 深入分析 <span class="optional">可选</span></summary>
+          <div class="analysis-options">
+            <div class="analysis-choice">
+              <h3 id="model-choice-name">设备端模型</h3><span id="model-badge" class="tag neutral"></span>
+              <p id="model-description" class="field-hint">首次使用设备端模型需下载约 278 MB。</p>
+              <button id="change-model" class="text-button" type="button">选择模型</button>
+              <div id="hosted-signin" class="hosted-signin hidden"><a href="/signin-with-chatgpt?return_to=%2F" target="_top" class="button secondary small">登录以使用站点云模型</a><p class="field-hint">登录会离开本页。如需保存当前报告，请先导出。返回后需要重新导入聊天。</p></div>
+              <label id="remote-consent-label" class="checkbox-label hidden"><input id="remote-consent" type="checkbox"><span id="remote-consent-text">我同意将保留的脱敏片段发送至所选模型服务。</span></label>
+            </div>
+            <div class="analysis-actions">
+              <label class="scope-label" for="analysis-scope">阅读范围</label><select id="analysis-scope" aria-describedby="analysis-scope-note"><option value="priority" selected>重点试读 · 最多 12 段</option><option value="all">完整分段分析</option></select>
+              <p id="analysis-scope-note" class="field-hint"></p><button id="analyze-model-button" class="button secondary" type="button" disabled>开始 AI 深入分析</button>
+            </div>
+          </div>
+          <div id="resume-analysis" class="resume-analysis hidden" role="status"><p id="resume-description"></p></div>
+        </details>
         <div class="profile-legend"><span><i class="legend-dot direct"></i>原话表达 · 模型识别</span><span><i class="legend-dot inferred"></i>候选 / 推测 · 待确认</span><span><i class="legend-dot confirmed"></i>用户已确认</span><span class="legend-description">点击“原话证据”可追溯消息，证据不足的部分留空。</span></div>
         <div id="profiles" class="profiles-grid"></div>
         <section class="panel relationship-panel"><div class="panel-topline"><div><span class="overline">两个人的相处线索</span><h3>互动与送礼方式</h3></div><span class="tag neutral">不评判关系好坏</span></div><div id="relationship-content"></div></section>
-        <div class="section-actions"><div class="export-actions"><button class="button secondary small" type="button" data-export="markdown">导出报告 .md</button><button class="button secondary small" type="button" data-export="json">导出数据 .json</button><button class="text-button" type="button" id="print-report">打印报告</button></div><button id="to-gifts" class="button primary" type="button">画像确认，开始选礼</button></div>
+        <div class="section-actions"><div class="export-actions"><button class="button secondary small" type="button" data-export="markdown">导出报告 .md</button><button class="button secondary small" type="button" data-export="json">导出数据 .json</button><button class="text-button" type="button" id="print-report">打印报告</button></div><button id="to-gifts-bottom" class="button primary" type="button">去选礼物</button></div>
       </section>
 
       <section id="step-3" class="step-panel hidden" aria-labelledby="gift-title">
@@ -108,16 +124,23 @@
           <form id="gift-form" class="panel gift-form">
             <div class="panel-topline"><h3>这次的送礼计划</h3><span class="tiny-label">随时可以调整</span></div>
             <div class="field"><label for="gift-recipient">送给谁？</label><select id="gift-recipient"><option value="partner">对方</option><option value="self">我自己</option></select></div>
+            <fieldset id="gift-review" class="gift-review hidden">
+              <legend>确认收礼人的愿望或喜好</legend>
+              <p id="gift-review-hint" class="field-hint"></p>
+              <div id="gift-candidates"></div>
+              <div class="field"><label for="gift-wish">补充一个明确愿望</label><input id="gift-wish" type="text" maxlength="70" placeholder="例如：陶艺体验课"><p class="field-hint">手动填写会标记为你补充的愿望。</p></div>
+              <button id="apply-gift-review" class="button primary" type="submit" disabled>确认并生成选品方向</button>
+            </fieldset>
             <fieldset class="occasion-field"><legend>为什么送礼？</legend><div class="occasion-options"><label><input type="radio" name="occasion" value="生日" checked><span>生日</span></label><label><input type="radio" name="occasion" value="纪念日"><span>纪念日</span></label><label><input type="radio" name="occasion" value="节日"><span>节日</span></label></div></fieldset>
             <div id="festival-field" class="field hidden"><label for="festival-name">什么节日？</label><input id="festival-name" type="text" maxlength="50" placeholder="例如：春节、圣诞节"></div>
             <div class="field-row two-fields"><div class="field"><label for="gift-budget">预算上限 / 元</label><div class="money-input"><span>¥</span><input id="gift-budget" type="number" min="1" max="1000000" step="0.01" value="300" required></div></div><div class="field"><label for="gift-date">最晚送达 <span class="optional">选填</span></label><input id="gift-date" type="date"></div></div>
             <div class="field"><label for="gift-intent">想让对方感受到什么？</label><input id="gift-intent" type="text" maxlength="100" value="我记得你的小愿望" placeholder="例如：被记得、感谢陪伴、庆祝新开始"></div>
             <div class="field"><label for="gift-style">偏好的送礼方式</label><select id="gift-style"><option value="实用">实用，能常常用到</option><option value="私下送礼">私下送礼，简单温柔</option><option value="纪念">有纪念意义</option><option value="体验">一起完成一段体验</option><option value="手作">带一点亲手准备的心意</option><option value="惊喜">适度的惊喜</option><option value="">根据画像建议</option></select></div>
-            <div class="field"><label for="gift-preferences">补充对方喜好 <span class="optional">选填</span></label><input id="gift-preferences" type="text" maxlength="350" placeholder="例如：咖啡、露营；用逗号分隔"><p class="field-hint">会记为你补充的偏好，与聊天证据区分。</p></div>
+            <div class="field"><label for="gift-preferences">收礼人的其他兴趣 <span class="optional">选填</span></label><input id="gift-preferences" type="text" maxlength="350" placeholder="例如：咖啡、露营；用逗号分隔"><p class="field-hint">会记为你补充的偏好，与聊天证据区分。</p></div>
             <div class="field"><label for="gift-exclude">还有什么不想送？ <span class="optional">选填</span></label><input id="gift-exclude" type="text" maxlength="350" placeholder="例如：香薰、二手物品"></div>
             <div id="followup-questions" class="followup-questions"></div>
             <details class="catalog-settings"><summary>有团队核验的商品库？</summary><p class="field-hint">导入商品 JSON 后，将按画像、预算和送达条件筛选，展示目录里的真实详情链接。没有商品库时提供选品方向与淘宝搜索入口。</p><label class="catalog-file-label" for="catalog-file">选择商品库 JSON<input id="catalog-file" type="file" accept=".json,application/json"></label><p id="catalog-status" class="field-hint">尚未添加商品库。</p><button id="clear-catalog" class="text-button hidden" type="button">移除商品库</button></details>
-            <button id="recommend-button" class="button primary full-width" type="submit">为这份心意找礼物</button>
+            <button id="recommend-button" class="button primary full-width" type="submit">生成选品方向</button>
           </form>
           <div class="gift-results-column">
             <div id="recipient-summary" class="recipient-summary"></div>
@@ -129,7 +152,7 @@
       </section>
     </main>
 
-    <footer class="site-footer"><span>拾礼 <i>·</i> 让在意，有迹可循。<small class="release-version">v0.6.1</small></span><span>候选先确认，推荐有依据。</span><a href="https://github.com/zane-158dou/wechat-gift-insights" target="_blank" rel="noopener noreferrer">项目与使用说明</a><a href="/third-party-licenses.txt" target="_blank" rel="noopener noreferrer">开源许可</a></footer>
+    <footer class="site-footer"><span>拾礼 <i>·</i> 让在意，有迹可循。<small class="release-version">v0.7.0</small></span><span>候选先确认，推荐有依据。</span><a href="https://github.com/zane-158dou/wechat-gift-insights" target="_blank" rel="noopener noreferrer">项目与使用说明</a><a href="/third-party-licenses.txt" target="_blank" rel="noopener noreferrer">开源许可</a></footer>
   </div>
   <div id="busy-overlay" class="busy-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="busy-title" aria-describedby="busy-description"><div class="busy-card"><span class="spinner" aria-hidden="true"></span><h3 id="busy-title">正在整理聊天线索</h3><p id="busy-description">请稍候，这些小愿望值得被认真看见。</p><progress id="busy-progress" max="100" aria-label="已完成片段的进度"></progress><p id="busy-detail" class="field-hint" role="status" aria-live="polite"></p><p id="busy-model-detail" class="model-live-status" role="status" aria-live="polite"></p><button id="cancel-task" class="button secondary small" type="button">暂停任务，保留已完成结果</button><p class="field-hint">进度仅保留在本页面。刷新或关闭页面后，需要重新导入。</p></div></div>
   <dialog id="edit-preference-dialog" class="preference-dialog"><form method="dialog" id="edit-preference-form"><div class="panel-topline"><h3 id="edit-preference-title">确认这条偏好</h3><button class="icon-button" value="cancel" aria-label="关闭" type="submit">×</button></div><div class="field"><label for="edit-preference-kind">线索类别</label><select id="edit-preference-kind"><option value="want">明确愿望</option><option value="like">兴趣偏好</option><option value="avoid">不喜欢 / 忌讳</option><option value="owns">已经拥有</option></select></div><div class="field"><label for="edit-preference-label">具体物品或偏好</label><input id="edit-preference-label" maxlength="70" required placeholder="例如：便携磨豆机"></div><p class="field-hint">修改后会标记为“用户已确认”。改写的结论不会被冒充成聊天原话。</p><div class="dialog-actions"><button class="button secondary" type="submit" value="cancel" formnovalidate>取消</button><button class="button primary" id="save-preference" type="button">保存确认</button></div></form></dialog>
@@ -137,7 +160,8 @@
     <form id="model-settings-form">
       <div class="panel-topline"><div><span class="overline">按你的需要选择</span><h3 id="model-settings-title">分析版本</h3></div><button id="close-model-settings" class="icon-button" type="button" aria-label="关闭模型设置">×</button></div>
       <div class="plan-options">
-        <label class="plan-option"><input type="radio" name="model-plan" value="free" checked><span><strong>免费版 · 开箱即用</strong><span id="free-plan-name">默认模型</span><small id="free-plan-detail">无需密钥；设备支持时使用默认模型，也可直接整理基础线索。</small></span><span class="tag confirmed">免费使用</span></label>
+        <label class="plan-option"><input type="radio" name="model-plan" value="free" checked><span><strong>免费设备端模型</strong><span>Qwen2.5 · 浏览器内运行</span><small>首次使用下载约 278 MB，需要支持 WebGPU 的设备。聊天保留在本机。</small></span></label>
+        <label id="hosted-plan-option" class="plan-option hidden"><input id="hosted-plan-radio" type="radio" name="model-plan" value="hosted"><span><strong>免费站点云模型</strong><span id="hosted-plan-state"></span><small>由站点提供，无需填写 API 密钥。运行前需同意发送脱敏片段。</small></span></label>
         <label class="plan-option"><input type="radio" name="model-plan" value="pro"><span><strong>高级版 · 自定义模型</strong><span id="pro-plan-state">正在读取开放状态</span><small>选择模型服务，填入你自己的 API 密钥。</small></span><span id="pro-plan-badge" class="tag neutral">Pro</span></label>
       </div>
       <p id="model-capability-note" class="model-capability-note"></p>
@@ -148,7 +172,6 @@
         <div class="model-test-row"><button id="check-custom-model" class="button secondary small" type="button">测试连接（不发送聊天）</button><p id="model-test-status" class="field-hint" role="status" aria-live="polite"></p><p class="field-hint">仅发送虚构测试句子，不发送聊天。测试会调用模型服务，可能产生极少量 API 费用。</p></div>
         <div id="activation-fields" class="activation-fields hidden"><div id="pro-signin" class="hidden"><p id="pro-signin-note" class="field-hint"></p><a href="/signin-with-chatgpt?return_to=%2F" target="_top" class="button secondary small">登录后激活</a></div><label for="activation-code">高级版激活码</label><div class="activation-row"><input id="activation-code" type="password" autocomplete="off" placeholder="输入已有的激活码"><button id="activate-pro" class="button secondary small" type="button">激活</button></div><p id="activation-note" class="field-hint"></p></div>
       </div>
-      <p id="local-model-notice" class="field-hint">免费模型首次使用会下载模型文件，之后可以复用浏览器缓存。模型计算在设备上进行，聊天不会因此上传。</p>
       <div class="dialog-actions"><button id="cancel-model-settings" class="button secondary" type="button">取消</button><button id="save-model-settings" class="button primary" type="submit">使用这个版本</button></div>
     </form>
   </dialog>

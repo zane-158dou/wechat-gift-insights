@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {schemaForTask,hasModelResultShape} from '../hosted/model-json-schemas.mjs';
 
 // Execute the real worker handler with an SDK stand-in, not a simulated GPU success.
-const source=readFileSync(new URL('../hosted/model-worker.mjs',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');
+const source=readFileSync(new URL('../hosted/model-worker.mjs',import.meta.url),'utf8');
 const model='Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
 const response=(content='{"observations":[]}',finish_reason='stop')=>({choices:[{message:{content},finish_reason}]});
 async function* streamResponse(value){
@@ -14,7 +14,7 @@ async function* streamResponse(value){
   yield {choices:[{delta:{},finish_reason:choice?.finish_reason}]};
   yield {choices:[],usage:{completion_tokens:17,prompt_tokens:30,extra:{decode_tokens_per_s:12}}};
 }
-function setup({responses=[response()],tokenLength=20,reloadError}={}){
+function setup({responses=[response()],tokenLength=20,reloadError,workerSource=source}={}){
   const posted=[],calls=[],instances=[];let serial=0;
   class MLCEngine{
     constructor(config){this.config=config;this.resets=0;this.interrupts=0;this.chat={completions:{create:async request=>{calls.push(request);const next=responses.shift();if(next instanceof Error)throw next;const value=typeof next==='function'?await next():next;return value?.[Symbol.asyncIterator]?value:streamResponse(value);}}};instances.push(this);}
@@ -25,18 +25,21 @@ function setup({responses=[response()],tokenLength=20,reloadError}={}){
     async unload(){}
   }
   const context=vm.createContext({MLCEngine,prebuiltAppConfig:{model_list:[{model_id:model},{model_id:'unapproved'}]},schemaForTask,hasModelResultShape,self:{},postMessage:data=>posted.push(data),Int32Array});
-  vm.runInContext(source,context);
+  vm.runInContext(workerSource.replace(/^import .*;\r?\n/gm,''),context);
   const send=async(type,payload={})=>{const id=++serial;await context.self.onmessage({data:{id,type,payload}});return posted.find(item=>item.id===id&&item.type!=='generation-progress');};
   return {calls,posted,instances,send,init:()=>send('init',{model}),complete:(task='extract')=>send('complete',{messages:[{role:'system',content:'Only JSON.'},{role:'user',content:'{"messages":[]}'}],max_tokens:900,task})};
 }
 
-test('worker sends explicit serialized schema including behavioral observations',async()=>{
-  const h=setup();await h.init();const result=await h.complete();
-  assert.equal(result.result,'{"observations":[]}');assert.equal(h.calls.length,1);
-  assert.equal(typeof h.calls[0].response_format.schema,'string');
-  assert.ok(JSON.parse(h.calls[0].response_format.schema).properties.observations.items.properties.kind.enum.includes('style'));
-  assert.equal(h.instances[0].resets,1);assert.equal(h.instances[0].config.appConfig.model_list.length,1);
-});
+for(const [ending,newline] of [['LF','\n'],['CRLF','\r\n']]){
+  test(`worker sends explicit serialized schema including behavioral observations (${ending} checkout)`,async()=>{
+    const h=setup({workerSource:source.replace(/\r?\n/g,newline)});
+    await h.init();const result=await h.complete();
+    assert.equal(result.result,'{"observations":[]}');assert.equal(h.calls.length,1);
+    assert.equal(typeof h.calls[0].response_format.schema,'string');
+    assert.ok(JSON.parse(h.calls[0].response_format.schema).properties.observations.items.properties.kind.enum.includes('style'));
+    assert.equal(h.instances[0].resets,1);assert.equal(h.instances[0].config.appConfig.model_list.length,1);
+  });
+}
 
 test('grammar initialization failure retries once without grammar and keeps the session usable',async()=>{
   const h=setup({responses:[new Error('GrammarMatcherInitError: Cannot pass non-string to std::string'),response(),response()]});await h.init();
@@ -87,9 +90,21 @@ test('preflight rejects a valid JSON object with an incorrect wish interpretatio
   assert.equal(checked.code,'MODEL_PREFLIGHT_FAILED');assert.equal(checked.result,undefined);
 });
 
+test('device events resolve the selected source line without inventing quotes',async()=>{
+  const h=setup({responses:[response(JSON.stringify({events:[{line:2,kind:'want',label:'磨豆机',stance:'explicit'},{line:1,kind:'like',label:'绿茶',stance:'explicit'}]}))]});
+  await h.init();
+  const messages=[{role:'user',content:JSON.stringify({messages:[{id:'a',role:'self',text:'生日想要什么？'},{id:'b',role:'partner',text:'我想买磨豆机。'}]})}];
+  const result=await h.send('complete',{task:'events',messages});
+  const [valid,invalid]=JSON.parse(result.result).events;
+  assert.deepEqual(JSON.parse(h.calls[0].response_format.schema).properties.events.items.properties.line.enum,[2]);
+  assert.equal(valid.role,'partner');
+  assert.deepEqual(valid.evidence,[{message_id:'b',quote:'我想买磨豆机。'}]);
+  assert.equal(invalid,null);
+});
+
 test('event tasks use event evidence grammar and reject legacy extraction output',async()=>{
   const h=setup({responses:[response('{"events":[]}'),response()]});await h.init();assert.equal((await h.complete('events')).result,'{"events":[]}');
-  const schema=JSON.parse(h.calls[0].response_format.schema);assert.ok(schema.properties.events.items.required.includes('counter_evidence'));
+  const schema=JSON.parse(h.calls[0].response_format.schema);assert.ok(schema.properties.events.items.required.includes('line'));
   assert.equal((await h.complete('events')).code,'MODEL_OUTPUT_INVALID');
 });
 
