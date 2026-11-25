@@ -5,7 +5,7 @@
 食刻是面向家庭日常采购的独立 Web 应用，也是「阿里黑客 song」项目的高德地图首版。它提供可直接使用的本地菜谱规划、食材汇总与采购勾选，并可选连接 AI 模型、Mealie 和高德 Web 服务。
 
 - **已部署 Site：** <https://shike-amap-zane.my-team-3593.chatgpt.site>（私人访问，需要所有者登录）
-- **GitHub 源码：** <https://github.com/zane-158dou/wechat-gift-insights/tree/shike-amap-v1>
+- **GitHub 源码：** <https://github.com/zane-158dou/wechat-gift-insights/tree/shike-amap>
 - **版本：** v1.0.0。此分支存放食刻的独立应用源码，可单独检出运行；原仓库 main 分支保持原项目。
 - **验证：** 35 项自动化测试、TypeScript 类型检查和生产构建通过；浏览器已验证规划与采购保存。高德嵌入地图在云测试环境可能出现安全验证，可使用外部高德入口。真实模型、高德 REST 和 Mealie 实例调用需配置有效密钥后进一步验证。
 
