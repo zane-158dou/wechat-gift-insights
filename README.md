@@ -1,224 +1,222 @@
-# 拾礼 · 微信聊天画像与送礼推荐
+# 食刻 · SHIKE
 
-从双方同意提供的聊天中找到真实线索，生成可修改、可追溯的双人人物画像，再结合本次送礼动机挑选礼物。
+**把用餐计划变成食材清单，再用高德地图找到附近的采购地点。**
 
-**0.7.0 默认在浏览器生成基础画像。** 上传双人聊天，核对收礼人的原话，勾选愿望或喜好，即可查看选品方向并导出报告。画像页可选用设备端、站点云模型或自带密钥深入分析。
+食刻是面向家庭日常采购的独立 Web 应用，也是「阿里黑客 song」项目的高德地图首版。它提供可直接使用的本地菜谱规划、食材汇总与采购勾选，并可选连接 AI 模型、Mealie 和高德 Web 服务。
 
-**公开入口：[拾礼 · 聊天画像与送礼](https://shili-gift-insights-zane.my-team-3593.chatgpt.site)**。
+- **已部署 Site：** <https://shike-amap-zane.my-team-3593.chatgpt.site>（私人访问，需要所有者登录）
+- **GitHub 源码：** <https://github.com/zane-158dou/wechat-gift-insights/tree/shike-amap-v1>
+- **版本：** v1.0.0。此分支存放食刻的独立应用源码，可单独检出运行；原仓库 main 分支保持原项目。
+- **验证：** 35 项自动化测试、TypeScript 类型检查和生产构建通过；浏览器已验证规划与采购保存。高德嵌入地图在云测试环境可能出现安全验证，可使用外部高德入口。真实模型、高德 REST 和 Mealie 实例调用需配置有效密钥后进一步验证。
 
-| 模式 | 用户怎么用 | 当前实际能力 |
+## 先用起来
+
+1. 在「用餐计划」选择人数、天数、餐次、备餐时间和不想吃的食材，点击「生成用餐计划」。
+2. 点击菜名查看做法；使用「换一道」调整某一餐。
+3. 打开「采购清单」，查看合并后的食材用量，勾选已买到或家中已有的食材。
+4. 打开「附近超市」，设置采购位置，选择超市、菜市场或其他搜索关键词。
+5. 在高德地图中选择门店、查看详情或路线；也可以点击「在高德打开」。
+
+基础流程不要求配置 AI 或高德开发者 Key。首次进入时地图使用**明确标记的示例城区**；请先切换为自己的位置，再做出采购决定。
+
+## 已实现的功能
+
+| 模块 | 当前能力 | 数据与适用边界 |
 | --- | --- | --- |
-| 基础画像 | 预览聊天后点击「生成基础画像」 | 本机规则扫描，选礼页可直接确认有原话的愿望或补充新愿望 |
-| 设备端模型 | 在画像页展开「用 AI 深入分析」 | WebGPU 设备首次下载约 278 MB，Qwen 在本机运行 |
-| 站点云模型 | 运营方完成配置后登录，选择站点模型并同意发送片段 | 由团队承担费用，每个账号与全站均有每日请求上限 |
-| 高级自定义模型 | 在弹窗选择供应商、填写模型名和 API Key | 千问（北京）/ DeepSeek / OpenAI；内测开放，平台暂不收费，供应商费用由用户账户承担 |
+| 用餐计划 | 1–8 人、1–7 天，支持早餐、午餐、晚餐；按备餐时间、偏好和排除食材筛选 | 默认使用本地菜谱规则，不会展示为 AI 调用结果 |
+| 菜谱库 | 24 份内置中文菜谱；菜名、食材搜索；分类筛选；详细做法 | 内置菜谱为本项目编写的家常做法，时间与备料量为参考 |
+| 换菜与自选 | 替换单个餐次，从菜谱详情中手动加入计划 | 手动选择需核对整体搭配与备餐条件 |
+| 食材汇总 | 按实际用餐人数缩放，合并重复食材与兼容单位，保留菜谱来源 | 西红柿/番茄等别名统一；kg/g、L/ml、斤可换算；水不进入采购单 |
+| 采购清单 | 按类别查看、勾选、隐藏已购、追加与删除自定义食材、复制或下载文本 | 勾选表示用户自己的采购进度，不代表商家已确认库存 |
+| 计划保存 | 在当前浏览器保存计划、导入菜谱与勾选；导出和恢复 JSON 备份 | 使用 `localStorage`，没有跨设备云同步 |
+| 高德采购地图 | 官方嵌入式周边搜索，设置关键词与半径，打开高德地图 | 直接展示高德结果；不编造商家、库存、价格或到达时间 |
+| 定位 | 用户点击后申请浏览器定位；选择示例城区；手动输入高德坐标 | 浏览器 GPS 坐标在境内做近似 WGS84→GCJ-02 转换；也可直接使用高德坐标 |
+| 高德增强查询 | 配置 Web 服务 Key 后，查询结构化门店列表、解析地址、生成步行/驾车/公交路线链接 | 门店距离是周边搜索返回距离，不能当作实际步行距离 |
+| 可选 AI 定制 | 连接 DeepSeek 或通义千问，按自然语言说明生成结构化餐次和菜谱 | 只在用户点击 AI 按钮时调用；模型失败会报错，不用本地规则冒充成功 |
+| Mealie 互通 | 导入 Mealie JSON，或连接自己已有实例读取菜谱 | 是独立伴随应用，不是完整部署或 fork 的 Mealie |
 
+### 预算、偏好与实际商品的区别
 
-收费所需的服务端授权门禁已提供，但真实收款与商家尚未接入；不把试用开关或模拟付款作为付费实现。部署、权限、模型与成本边界见 [公开版说明](docs/hosted-deployment.md)。
+预算是**选材参考**。本地规划在预算较低时优先选择带「实惠」标签的菜谱，并不计算门店实际售价，也不承诺最终采购金额。AI 生成同样不会提供编造的库存、实时价格或最低价。
 
-本次反馈对应的改进与验证记录见 [0.7.0 发布说明](docs/release-0.7.0.md)、[画像分析机制](docs/semantic-pipeline.md) 与 [效果评测](docs/quality-evaluation.md)。版本历史保留 [0.5.0](docs/release-0.5.0.md)、[0.5.1](docs/release-0.5.1.md)、[0.5.2](docs/release-0.5.2.md) 和 [0.6.0](docs/release-0.6.0.md)。
+排除食材按明确名称和常见别名检查；「素食」偏好允许蛋奶，内置的素食菜谱以纯植物搭配为主。导入菜谱保留原有标签。菜谱标签、估计备餐时间和用户提供的食材说明都不是商家或营养机构的测量数据。
 
-## 1. 最快开始
+没有合适的本地菜谱时，系统提示调整条件或导入更多菜谱，不会悄悄忽略排除食材。
 
-直接打开上面的公开入口，使用「试试虚构样例」，或导入自己的文件，确认双方同意并预览。点击「生成基础画像」和「去选礼物」，勾选收礼人仍然想要的物品，再点击「确认并生成选品方向」。以下命令仅供希望在本机运行 Python 版的开发者；本机地址不能分享给别人访问。
+## 为什么没有 Key 也能使用高德
 
-### Windows
+高德官方 URI API 提供**无需申请 Key 的嵌入地图**。本项目使用以下官方搜索页嵌入地图：
 
-克隆或下载本仓库，在解压后的目录双击 **`start.bat`**，会启动程序并打开浏览器。也可以在 PowerShell / 终端执行：
-
-```sh
-git clone https://github.com/zane-158dou/wechat-gift-insights.git
-cd wechat-gift-insights
-python -m wechat_gift_insights serve --open
+```text
+https://www.amap.com/ssr/embed/search
 ```
 
-地址：**http://127.0.0.1:8765**。终端保持打开，按 Ctrl+C 关闭。端口被占用时使用 `--port 8766`。
+搜索参数包括 `keyword`、`lng`、`lat`、`radius`、`city`、`name`、`platform=pc` 与 `src`。高德地图自己负责展示 POI、门店详情和路线入口，应用不会跨域读取 iframe 内的数据。
 
-首次试用不需要密钥：点击「试试虚构样例」→ 确认双方同意 → 预览并确认身份 → 生成画像 → 选择生日、预算和心意 → 查看选礼方向。
+需要独立展示可排序的门店数据时，才通过服务端可选调用高德 Web 服务 API：
 
-### macOS / Linux
-
-```sh
-python3 -m wechat_gift_insights serve --open
-```
-
-可选安装：
-
-```sh
-python -m pip install .
-wechat-gift-insights serve --open
-```
-
-Python 服务用于**本机个人使用**，仅监听 localhost。公开网站使用独立 Worker 部署，与该本机服务分开。Python 版仍只需 Python **3.10+**，没有第三方运行时依赖。**本次新的事件引擎、浏览器免费模型与断点恢复在公开版 `hosted/` 中；Python CLI / 本机网页保留原来的可选模型提取流程，不能把两者的能力混为一谈。**
-
-## 2. 三屏体验
-
-| 页面 | 用户操作 | 系统输出 |
-| --- | --- | --- |
-| 导入聊天 | 上传聊天文件 / Wetrace ZIP 或粘贴文本，确认哪边是自己，逐条改写、删除、换角色 | 基础脱敏、消息编号、来源位置；远端分析前单独确认 |
-| 确认画像 | 查看双方兴趣、愿望、已有物品、忌讳、表达与情境倾向，确认、修改、移除 | 规则候选 / 原话表达（模型识别）/ 模型推测 / 用户确认；原话、时间和反证 |
-| 挑选礼物 | 选收礼人、场合、预算、到货日、动机、送法，回答追问或补充喜好 | 选品方向或团队目录中的真实商品，附理由、排除项、送法与链接 |
-
-可返回修改。更改预算或偏好后点击「更新礼物建议」重新筛选，不重复调用模型。支持 Markdown / JSON 导出和浏览器打印。
-
-## 3. 四种文本格式与 Wetrace ZIP
-
-UTF-8 / UTF-8 BOM 或 GB18030（兼容常见 GBK）。一次导入一个双人私聊；群聊、混合会话和不明归属会明确报错。
-
-| 格式 | 支持结构 | 示例 |
-| --- | --- | --- |
-| TXT | `我：正文`，可带 `[2026-11-03 20:10]`；时间＋昵称单独一行也可 | [TXT](examples/birthday-chat.txt) |
-| CSV | `sender,text,timestamp`、中文别名、WeTrace 字段；逗号 / 制表符 / 分号 | [CSV](examples/birthday-chat.csv) |
-| JSON | 消息数组、`{"messages":[]}`、`{"data":[]}`、WeTrace / WeFlow 单会话导出、本程序结构化格式 | [JSON](examples/birthday-chat.json) |
-| HTML / HTM | `data-sender` 消息元素、sender/content/time 消息块、带表头的聊天表格；完整微迹 HTML 的首屏与后续消息 | [HTML](examples/birthday-chat.html) |
-| Wetrace ZIP | 公开版和 Python CLI 自动读取唯一 `chats/*.json`；多个会话需分别选 JSON | [Wetrace 导入说明](docs/wetrace-json-zip-import.md) |
-
-HTML 支持明确聊天结构，**并非所有任意网页**。不执行脚本，不加载图片、iframe 或外部资源。无法识别时说明可接受结构。
-
-通用格式的明确发送方向优先于昵称；Wetrace 原生 JSON 和微迹 HTML 则按原始昵称确认，避免导出文件把双方全部标成 `isSelf:false` 或 `.other`。普通姓名不会因出现在第一条就被当作用户，需在预览确认身份。消息的 `source_row`：TXT / CSV 为起始行号，JSON 为数组序号，HTML 为消息元素序号；页面统一称「来源位置」。缺失时间保持空值。
-
-公开版文本上限 **32 MiB / 60,000 条**，Wetrace ZIP 上限 **512 MiB**（只读取单个聊天 JSON，其解压后须不超过 32 MiB）；Python 网页 / CLI 上限 **64 MiB / 60,000 条**，单条消息最多 256,000 字符。超限明确报错，不静默截断。文件分线程读取、分页预览、按需传输，全部保留记录先参与规则扫描。[容量与基准验证](docs/large-input-validation.md)。
-
-## 4. 固定报告与 LLM
-
-固定六章：
-
-1. **数据范围与分析方式**：消息数、真实时间范围、缺失时间、分析模式、处理覆盖。
-2. **我的人物画像**：兴趣、愿望、已有物品、禁忌、情绪表达、沟通方式、行为模式、人格倾向假设、送礼表达。
-3. **对方的人物画像**：同一模板，每项引用对方自己的发言。
-4. **双方互动与庆祝偏好**：共同兴趣、庆祝边界、描述性统计。
-5. **冲突、未知与待确认问题**：保留相反线索，不用猜测填空。
-6. **送礼动机与推荐**：收礼人、条件、问答、推荐理由和入口。
-
-公开版流程：**规范化与身份确认 → 按会话分段 → 提取事件、情境、行为与结果 → 核对 ID / 原话 / 角色 → 汇总时间变化与反证 → 分别归纳双方画像 → 用户确认 → 问答与选礼。**
-
-### 分析模式
-
-公开版默认使用浏览器规则。画像页可选择设备端或云端模型深入分析，模型阅读默认**重点试读（最多 12 段）**，也可选**完整分段分析**。完整分析按会话先后逐段处理，试读按线索和时间分布采样，均显示实际消息与字符覆盖。全文阅读量不是理解准确率，也不代表抽取绝无遗漏。长聊天的完整模型分析可能耗时较久，可暂停后跳过成功片段继续；刷新、关闭页面或清除会话会删除进度。
-
-免费模型先用不含用户聊天的虚构中文小任务做实际推理预检。通过后，分片显示读取、生成、校验阶段及真实生成字符数；分别监测首个输出等待、无新输出停滞与总时限。超时、格式无效或截断会尝试拆小当前片段，最多拆三层，连续失败会暂停并保留成功结果。云端本站限流可等待后续传，供应商认证或额度错误需要用户处理。
-
-- **公开版规则预览**：在本机检索「喜欢、想买、已有、不喜欢」等候选措辞，情绪、意图和送法也统一标记待确认。不能单凭关键词断定本人偏好或生成庆祝建议。可能已有／忌讳先提示核对并暂缓相关推荐；历史物品不自动当作当前已有物品。
-- **LLM 分析**：事件包含人物、具体事实、发生情境、表达或行动、结果、明确 / 推测 / 历史立场、原话和反证。先汇总不同会话的事件，再分别生成双方画像。成功且来源校验通过的精读结果替换该段的规则预览；模型遗漏的可能已有物品和忌讳会列为购买前待核对项，不静默消失。
-
-模型提取必须引用**真实消息 ID、同一发言人的逐字连续片段**。来源校验只能证明引用存在，不能证明模型解释正确。重复行为至少跨两个有日期的会话与两个日期；更长期的倾向假设至少跨三个会话、三个日期，时间跨度不少于七天，且始终标记「待确认」。这些是防止过度归纳的产品门槛，**不是经过心理测量验证的性格量表**。缺时间或证据不足则留空。不输出 MBTI、依恋类型、心理诊断、爱情评分或伪精确百分比。
-
-Python 版可选远程模型默认提取最近 800 条消息、最多 12 批，每批最多 12,000 字符。长消息分段，不再只取前 800 字。报告披露实际处理 / 未处理消息与字符、失败批次。Python 第二阶段使用已验证证据集合，其序列化输入超过 80,000 字符时明确跳过。公开版浏览器模型使用有界、分人的证据归纳，优先纳入跨时段原话和反证，并用已加载模型的 tokenizer 检查 4,096 token 上下文；不把汉字数当成 token 数，也不静默截去聊天。
-
-模型失败时保留来源可查的候选和已经通过核验的事件，显示失败或部分覆盖。结构不完整、输出截断或归纳引文被拒绝都不算完成；重试跳过已完成片段及已完成的人物归纳。高级版可先点击“检测连接”，只发送虚构短任务，不发送聊天。
-
-### Python 开发者：配置千问或其他模型
-
-复制 `.env.example` 为 `.env`（Windows PowerShell 使用 `Copy-Item .env.example .env`，macOS / Linux 使用 `cp .env.example .env`），编辑：
-
-```dotenv
-WGI_MODEL_NAME=<控制台中开通的模型名称>
-WGI_MODEL_URL=<完整HTTPS端点，以/chat/completions结尾>
-WGI_MODEL_KEY=<你的密钥>
-WGI_MODEL_MAX_MESSAGES=800
-WGI_MODEL_MAX_BATCHES=12
-WGI_MODEL_TIMEOUT=30
-```
-
-- 千问 / 阿里云百炼：使用自己地域和业务空间的完整端点。北京示意：`https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions`。密钥与端点地域应一致，实际地址和模型名以控制台为准。[官方接口说明](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope)。
-- 支持 `DASHSCOPE_API_KEY` 作为 `WGI_MODEL_KEY` 后备变量。
-- 本地 Ollama 等：`http://127.0.0.1:11434/v1/chat/completions`，模型名换成已下载模型。HTTP 仅允许回环地址，远程须 HTTPS。
-- 保存后重启，页面显示模型与域名。远程发送需单独同意。
-- 密钥只在服务端读取，不传至页面或报告。`.env` 已被 Git 忽略。
-- 系统环境变量优先于 `.env`；配置文件按纯文本读取，不执行命令。
-
-## 5. 问答会改变推荐
-
-预算和动机保存在 `gift_request`，不会被当作收礼人性格。
-
-- 最近明确想要什么：具体名称成为用户确认的愿望。
-- 推测是否符合：符合则确认，不符合则移除。
-- 现在喜欢还是不喜欢：解决相反偏好。
-- 已经有了吗：已有则加入排除。
-- 怎样收到礼物：补充私下送、一起体验等送法建议。
-- 不清楚可选「不确定」或留空。
-
-只有本人明确表达或用户确认的当前偏好参与选品。未确认推测、冲突和过往偏好不会作为购买依据。
-
-## 6. 推荐方向与真实商品
-
-**无商品目录**：提供画像驱动的方向和淘宝搜索入口，明确没有实际报价；不编造店铺、商品 ID、价格、库存或到货承诺。方向表的预算阈值是可修改的策划规则，**不是市场报价**。未知兴趣保留明确愿望作为搜索词，证据不足则追问，不凑无关推荐。
-
-**有核验目录**：页面导入 JSON，或配置 `WGI_CATALOG=data/catalog.json`。商品价格不得超预算，明确晚到商品被排除；网页允许到货未知的商品并要求先确认。CLI 保持默认严格筛选：有截止日时排除到货未知商品。
-
-URL 只接受淘宝 / 天猫已知 HTTPS 详情域名与数字 ID。金额、库存和核验日期来自提供的目录，结构校验不等于平台真实性核验。商品标签匹配目前为关键词规则，需团队维护适用标签。
-
-格式见 [商品目录说明](docs/catalog.md)，空模板见 [catalog-template.json](examples/catalog-template.json)。
-
-## 7. 会话与隐私
-
-- 不读取微信数据库，不登录微信。
-- 公开版原始文件只在当前浏览器 Worker 中处理；远程模型只收到用户授权的有界脱敏片段。Python 版在本机单次请求处理。服务端不落盘、不记录请求正文、不建聊天数据库。
-- 基础脱敏覆盖手机号、邮箱、证件号、常见微信号、URL 和可识别昵称；地址、工作信息等仍需预览删改。
-- 启用远程 LLM 后，所选脱敏片段和证据会发送到指定服务商；服务商数据处理取决于自己的账户与协议。
-- 聊天、报告、API Key 只保存在会话内存，不写入 localStorage / IndexedDB。免费模型的程序和权重可缓存于浏览器；已明确关闭 WebLLM 的聊天持久恢复功能。刷新、关闭或「清除本次会话」会清除聊天状态。授权模式使用 HttpOnly cookie 保存授权，不包含聊天。
-- 导出是主动保存，文件包含证据片段，请妥善保管。
-- 取消等待不能保证撤回已发出的模型请求。
-
-## 8. CLI / Python API
-
-```sh
-python -m wechat_gift_insights structure examples/birthday-chat.html --output structured.json
-python -m wechat_gift_insights analyze examples/birthday-chat.csv --occasion "生日" --budget 300 --style "实用" --format markdown
-python -m wechat_gift_insights analyze examples/birthday-chat.json --model "<模型名>" --model-url "http://127.0.0.1:11434/v1/chat/completions" --format markdown
-```
-
-远程 CLI 加 `--allow-remote`，密钥使用环境变量 `WGI_MODEL_KEY`。网页自动读 `.env`，CLI 分析使用环境变量 / 显式参数。无 `--output` 时输出到终端，已存在的输出文件不会覆盖。
-
-```python
-from wechat_gift_insights import GiftRequest, analyze, load_chat
-from wechat_gift_insights.recommendations import recommend_for_report
-
-chat = load_chat("examples/birthday-chat.html", self_name="我", partner_name="对方")
-report = analyze(chat)  # 传 model=ChatModel(...) 启用 LLM
-gifts = recommend_for_report(report, GiftRequest("生日", 300, style="实用"))
-print(gifts["ideas"])
-```
-
-## 9. 开发与验证
-
-```sh
-python -m unittest discover -s tests -v
-node --test tests/hosted-*.test.mjs
-```
-
-测试使用虚构聊天、合成商品和本机模拟模型，不请求付费 API。覆盖格式、归属、证据、模型响应校验、覆盖率、预算、已有物品、真实 HTTP 流程和导出。
-
-| 模块 | 职责 |
+| 用途 | 官方接口 |
 | --- | --- |
-| `importer.py` | 四格式解析、来源位置、角色、脱敏 |
-| `analysis.py` | 原子线索、偏好变化、用户编辑、互动统计 |
-| `model.py` | 有限额的两阶段模型调用及失败披露 |
-| `persona.py` | 固定模板、情境归纳、动态追问 |
-| `gifts.py` | 商品目录校验与硬筛选 |
-| `recommendations.py` | 选品方向、搜索入口、送法 |
-| `service.py` / `web.py` | 无状态操作、本机 HTTP |
-| `static/` | 无第三方脚本的中文三屏界面 |
-| `report.py` | 固定 Markdown 导出 |
-| `hosted/core.mjs` / `analysis-worker.js` | 公开版全量解析、规则扫描、有界报告与完整约束集 |
-| `hosted/model-runtime.mjs` / `model-worker.mjs` | WebLLM 免费默认模型、下载进度、终止 |
-| `hosted/server.mjs` | 静态资源、同源模型代理、服务端授权 |
-| `hosted/public/` | 公开版三屏界面、分段进度、取消和继续 |
+| 地址转坐标 | `GET https://restapi.amap.com/v3/geocode/geo` |
+| 周边门店搜索 | `GET https://restapi.amap.com/v3/place/around` |
+| 官方 GPS 坐标转换 | `GET https://restapi.amap.com/v3/assistant/coordinate/convert` |
 
-详见 [公开版部署](docs/hosted-deployment.md)、[0.3 验证记录](docs/hosted-validation.md)、[大文件验证](docs/large-input-validation.md)、[Python 设计与 API](docs/design.md)、[0.2 验证记录](docs/validation.md)。
+浏览器界面的无 Key 定位使用本地近似转换。导航链接使用高德经纬度；预设位置和手动输入位置均按 GCJ-02 处理。高德地图主要服务中国境内采购场景，境外地点的 POI 与导航覆盖需以高德实际结果为准。
 
-## 10. 参考项目如何落实
+地图页始终保留「在高德打开」入口，便于嵌入页因网络或浏览器限制无法加载时继续使用。高德 PC 网页搜索与移动端对 `center` 参数的支持不同，因此电脑外链按城市检索；精确周边范围以嵌入地图或 Web 服务返回为准。
 
-本次读取了实际源码 / 提示词；新增业务代码、提示词与样例独立编写。
+官方参考：
 
-| 项目 | 采用方法 |
+- [高德嵌入地图概述](https://developer.amap.com/api/uri-api/guide/embedded-map/summarize)
+- [嵌入搜索结果及参数](https://developer.amap.com/api/uri-api/guide/embedded-map/search-result)
+- [URI API 文档](https://developer.amap.com/api/uri-api/summary)
+- [Web 服务地点搜索](https://developer.amap.com/api/webservice/guide/api/search)
+- [高德坐标拾取器](https://lbs.amap.com/tools/picker)
+
+## AI 是可选能力
+
+不配置模型 Key 时，点击「生成用餐计划」仍然可用，来源明确显示为本地菜谱规划。自由文本只有在「AI 定制计划」中才交给大模型理解，本地规则不会假装完成语义分析。
+
+可选方式：
+
+- **单次浏览会话：** 在「连接与设置 → AI 模型」填入自己的 Key。Key 保留在当前页面内存，刷新后需要重新填写。
+- **部署者配置：** 将模型 Key 设置为服务端运行时秘密，页面只读取是否已配置，不获取具体 Key。
+
+目前支持：
+
+| 服务商 | 默认模型 | 服务端调用地址 |
+| --- | --- | --- |
+| DeepSeek | `deepseek-flash` | `https://api.deepseek.com/chat/completions` |
+| 通义千问 | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions` |
+
+模型名称可以在设置中更改。模型调用可能产生对应服务商的费用，结果受账号权限、模型可用性和配额影响。
+
+服务端检查返回 JSON、餐次数量、食材格式、份数、备餐时间和明确排除项。失败、超时或返回结构不完整时会显示错误，并保留原来的计划。AI 接口不会查询门店库存或购买商品。
+
+官方参考：[DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)、[阿里云百炼 OpenAI 兼容接口](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)。
+
+## 与 Mealie 的关系
+
+食刻实现独立的规划和采购界面，**没有在 Sites 上运行完整的 Mealie Python 服务端，也没有复制 Mealie 的服务端代码**。
+
+有两种接入方式：
+
+### 1. 导入 JSON
+
+在「我的食谱」选择 Mealie JSON 文件。支持：
+
+- 单份 Mealie Recipe 对象；
+- Recipe 对象数组；
+- `{ "data": [...] }` 或 `{ "recipes": [...] }` 包装。
+
+会读取 `recipeIngredient` 中的 `food.name`、`unit.name`、`quantity` 与 `note`，以及 `recipeInstructions`、份数和时长。一次最多导入 100 份菜谱，文件不超过 2 MB，当前设备保留最多 120 份自定义菜谱。
+
+无法结构化的食材原文会保留，数量明确显示为待确认，避免把「盐适量」等内容错误换算为克重。
+
+### 2. 连接自己的 Mealie 实例
+
+在设置中填写 Mealie HTTPS 地址和 API Token，或配置服务端环境变量。当前版本读取列表并拉取前 20 份可访问菜谱的详情，不修改原始 Mealie 数据。
+
+地址需是云端能够访问的 HTTPS 域名；本机地址、局域网 IP、带账号密码的 URL 和重定向不接受。服务器保存的 Mealie Token 只会发送到与其配置匹配的实例地址。
+
+Mealie Token 的创建方式及完整数据协议，以 [Mealie 官方 API 使用说明](https://mealie.io/documentation/getting-started/api-usage/) 和各实例的 `/docs` 为准。
+
+## 本地开发
+
+需要 Node.js **22.13 或更新版本**、npm 和 Git。Windows、macOS 与 Linux 均可使用便携执行配置。
+
+```bash
+npm install
+npm run dev
+```
+
+使用终端打印的本地地址打开网站。便携配置默认从 5173 端口启动，需要指定端口时：
+
+```bash
+npm run dev -- --port 5174
+```
+
+生产构建与本地预览：
+
+```bash
+npm run build
+npm start
+```
+
+`npm run build` 通过保留的 Sites/Vinext 构建集成输出 Cloudflare Worker 和客户端资源；`npm start` 使用 Wrangler 在本机预览已构建 Worker，不会执行发布。
+
+### 环境变量
+
+基础功能无需任何环境变量。使用服务端集成时，可在本地开发环境中设置下列变量；发布到 Sites 时应通过 Sites 的运行时环境变量管理配置秘密。
+
+| 变量 | 用途 |
 | --- | --- |
-| Chat2Profile | 愿望、兴趣、已有物品、禁忌的领域模型 |
-| Chat Dynamics Analyzer | 分块提取 → 合并 → 固定报告 |
-| Person Behavior Analysis | 事实、推断、未知、反证分层 |
-| WechatVibe | 消息 ID、发言人、逐字引文的程序校验 |
-| SoulCraft | 有情境、有条件的行为描述 |
-| DyadicChatPsych | 分别分析双方发言，再做对照 |
+| `DEEPSEEK_API_KEY` | DeepSeek 模型服务 Key |
+| `DASHSCOPE_API_KEY` | 阿里云百炼 / 通义千问服务 Key |
+| `AMAP_WEB_KEY` | 高德「Web 服务」类型 Key |
+| `MEALIE_BASE_URL` | 已有 Mealie 实例 HTTPS 基址 |
+| `MEALIE_API_TOKEN` | 与该 Mealie 实例匹配的 API Token |
 
-实际文件、固定提交、许可观察、采用方法和避开的缺陷见 **[docs/reference-projects.md](docs/reference-projects.md)**。
+Key 不应写入源码、`NEXT_PUBLIC_*`、GitHub 或 `.openai/hosting.json`。本地 `.env*` / `.dev.vars*` 已列入 Git 忽略规则。配置的存在不等于凭据已验证，需要实际发起对应操作才能确认服务可用。
 
+### 测试
+
+```bash
+npm test
+```
+
+测试覆盖规划约束、份数缩放、重复食材与单位合并、Mealie 导入、地图链接编码和坐标等核心逻辑。可进行额外类型检查：
+
+```bash
+npx tsc --noEmit
+```
+
+测试文件通过 Node 直接执行 TypeScript，因此项目的 `noEmit` 类型检查需允许 `.ts` 扩展名导入，即 `allowImportingTsExtensions: true`。
+
+## 代码结构
+
+| 路径 | 作用 |
+| --- | --- |
+| `components/shike-app.tsx` | 计划、清单、地图、食谱库和设置界面 |
+| `components/food-art.tsx` | 原创菜品与采购主题 SVG 插画 |
+| `app/globals.css` | 响应式视觉样式 |
+| `lib/meal-engine.ts` | 内置菜谱、本地筛选、换菜、食材合并与 Mealie JSON 导入 |
+| `lib/amap.ts` | 高德链接、示例位置、采购类别建议与坐标转换 |
+| `app/api/config/route.ts` | 仅返回服务是否配置，不返回 Key |
+| `app/api/plan/route.ts` | 可选模型规划请求和返回数据验证 |
+| `app/api/places/route.ts` | 可选高德地址解析、周边查询与坐标转换 |
+| `app/api/mealie/route.ts` | 只读获取 Mealie 菜谱 |
+| `lib/server-helpers.ts` | 请求大小、超时、同源检查、错误与秘密读取边界 |
+| `worker/index.ts` | Cloudflare Worker 入口 |
+| `tests/` | 核心逻辑测试 |
+| `.openai/hosting.json` | 当前 Site 的部署身份与配置 |
+| `scripts/` | Vinext/Sites 的安装、执行配置和构建支持 |
+
+## 部署与执行配置
+
+项目保留 Sites 提供的 Vinext 构建集成。需要服务端 API，因此部署产物不是只有 `index.html` 的静态站点。
+
+- 执行环境分为 `portable` 与 `managed-linux`；后者只在 `SITES_MANAGED_LINUX_CONTAINER=1` 时选择。
+- `.sites-runtime/`、`.wrangler/`、`.vinext/`、`dist/` 与依赖目录是本机生成状态，不进入源码仓库。
+- `.openai/hosting.json` 的 `project_id` 对应当前 Site，更新同一站点应保留它。新建另一个 Site 时应由部署流程登记新身份，不复用别人的站点 ID。
+- Sites 自己处理托管访问权限和登录；代码没有新增一套 OAuth。部署后能否访问取决于站点的当前受众设置。
+- 当前计划数据保存在浏览器，未启用 D1/R2 保存用户计划。
+- 如果后续开放公共访问且配置共享模型 Key，应同步设计服务调用额度与访问控制；本首版不提供计费或滥用额度管理。
+
+在受管理的开发环境里，浏览器预览应通过平台 `sites-preview` 工作流启动。普通本机开发使用上面的 npm 命令即可。不要将 `.sites-runtime` 中的机器执行配置或凭据上传到仓库。
+
+## 数据处理说明
+
+- 默认计划与采购勾选保留在当前浏览器；清理浏览器数据会删除本机保存内容，可先导出备份。
+- AI 提示与偏好仅在点击 AI 定制时发往所选模型；模型 Key 通过本站服务端转发到固定服务商地址。
+- 定位需要用户主动点击并授权；加载高德地图或发起高德查询时，搜索位置会传给高德。
+- 会话中填写的 API Key、Mealie Token 和位置不进入计划导出文件，也不写入本地计划存储。
+- 应用没有实现盒马/淘宝闪购下单、Agent Pay、自动扣款、库存跟踪或真实商品比价。
+
+## 第三方与内容来源
+
+- 界面、原创菜谱和 SVG 插画为本项目编写，不使用 Mealie 的截图充当自己的界面。
+- Mealie 是独立项目，协议与版权信息见 [官方仓库](https://github.com/mealie-recipes/mealie)；本项目仅提供 API/JSON 互通。
+- 地图、POI、路线及高德品牌属于相应权利方，实际使用遵守[高德开放平台文档和条款](https://developer.amap.com/)。
+- UI 图标使用 [Lucide](https://lucide.dev/)，运行时主要依赖 React、[Vinext](https://github.com/cloudflare/vinext) 和 Cloudflare Workers；各依赖遵循其各自许可。
+- 仓库保留 `vendor/` 与 `scripts/vite/` 中第三方附带的许可说明。本文不替项目所有者新增源码授权协议。
