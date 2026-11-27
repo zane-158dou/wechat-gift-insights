@@ -1111,7 +1111,18 @@ async function recommend(event) {
     if (window.innerWidth < 700) $(".gift-results-column").scrollIntoView({ behavior: "smooth", block: "start" });
   }, () => recommend());
 }
-async function exportReport(format) {
+async function exportChat() {
+  if (!state.conversation || state.busy) return;
+  await busy("正在整理标准 JSON", "仅导出预览中保留的脱敏消息和已确认的发言角色。", async (signal, generation) => {
+    await flushMessageEdits();
+    const result = await workerCall("export-chat", {}, { signal });
+    if (generation !== state.generation) return;
+    download(result.content, result.filename, result.mime);
+    toast("标准聊天 JSON 已开始下载。");
+  });
+}
+
+async function exportReport(format, role) {
   if (!state.sourceReport) return;
   await busy("正在整理报告", "报告包含已确认偏好与原话证据，请按需要保存。", async (signal, generation) => {
     clearTimeout(state.reviewTimer); state.reviewVersion++;
@@ -1121,7 +1132,7 @@ async function exportReport(format) {
       if (generation !== state.generation) return;
       state.reviewedCache = { report, recipient }; state.acceptedEdits = edits; renderProfiles();
     }
-    const result = await workerCall("export", { format, edits }, { signal });
+    const result = await workerCall("export", { format, edits, role }, { signal });
     if (generation !== state.generation) return;
     download(result.content, result.filename || `wechat-gift-report.${format === "json" ? "json" : "md"}`, result.mime);
     toast("报告已生成并开始下载。");
@@ -1234,6 +1245,7 @@ function bindEvents() {
   $("#load-sample").addEventListener("click", () => sample("txt", true));
   $$("[data-download-sample]").forEach(button => button.addEventListener("click", () => sample(button.dataset.downloadSample)));
   $("#preview-button").addEventListener("click", preview);
+  $("#export-chat").addEventListener("click", exportChat);
   $("#swap-roles").addEventListener("click", async () => {
     if (!state.conversation || state.busy) return;
     await busy("正在交换双方身份", "聊天内容保留，双方角色会重新对应。", async signal => {
@@ -1278,7 +1290,7 @@ function bindEvents() {
   $$('input[name="occasion"]').forEach(input => input.addEventListener("change", () => show("#festival-field", Boolean($('input[name="occasion"]:checked')?.value === "节日"))));
   $("#catalog-file").addEventListener("change", event => importCatalog(event.target.files[0]));
   $("#clear-catalog").addEventListener("click", () => { state.catalog = null; $("#catalog-file").value = ""; $("#catalog-status").textContent = "尚未添加商品库。"; show("#clear-catalog", false); invalidateGifts(); });
-  $$('[data-export]').forEach(button => button.addEventListener("click", () => exportReport(button.dataset.export)));
+  $$('[data-export]').forEach(button => button.addEventListener("click", () => exportReport(button.dataset.export, button.dataset.exportRole)));
   $("#print-report").addEventListener("click", () => {
     const opened = $$("details.evidence").filter(item => !item.open); opened.forEach(item => { item.open = true; });
     const restore = () => { opened.forEach(item => { item.open = false; }); window.removeEventListener("afterprint", restore); };

@@ -82,7 +82,8 @@
 
         <section id="preview-section" class="panel preview-section hidden" aria-labelledby="preview-title">
           <div class="panel-topline"><div><span class="overline">分析前，最后看一眼</span><h3 id="preview-title">聊天预览</h3><p id="preview-summary" class="muted"></p></div><button id="swap-roles" class="button secondary small" type="button">交换双方身份</button></div>
-          <p class="preview-note">只分析下方保留的内容。每条消息都可以改写、删除或更换发送者。</p>
+          <p class="preview-note">只分析下方保留的内容。每条消息都可以改写、删除或更换发送者。支持导入与下载 Memobase Chat JSON。</p>
+          <button id="export-chat" class="button secondary small" type="button">下载脱敏标准 JSON</button>
           <div id="preview-messages" class="preview-messages"></div><div id="preview-pagination" class="pagination"></div>
           <div class="analysis-options basic-profile-action">
             <p class="field-hint">浏览器用本地规则整理愿望、喜好和忌讳。无需登录、下载模型或上传聊天。</p>
@@ -114,6 +115,10 @@
         </details>
         <div class="profile-legend"><span><i class="legend-dot direct"></i>原话表达 · 模型识别</span><span><i class="legend-dot inferred"></i>候选 / 推测 · 待确认</span><span><i class="legend-dot confirmed"></i>用户已确认</span><span class="legend-description">点击“原话证据”可追溯消息，证据不足的部分留空。</span></div>
         <div id="profiles" class="profiles-grid"></div>
+        <div class="export-actions" aria-label="独立画像报告">
+          <button class="button secondary small" type="button" data-export="markdown" data-export-role="self">下载我的画像 .md</button>
+          <button class="button secondary small" type="button" data-export="markdown" data-export-role="partner">下载对方的画像 .md</button>
+        </div>
         <section class="panel relationship-panel"><div class="panel-topline"><div><span class="overline">两个人的相处线索</span><h3>互动与送礼方式</h3></div><span class="tag neutral">不评判关系好坏</span></div><div id="relationship-content"></div></section>
         <div class="section-actions"><div class="export-actions"><button class="button secondary small" type="button" data-export="markdown">导出报告 .md</button><button class="button secondary small" type="button" data-export="json">导出数据 .json</button><button class="text-button" type="button" id="print-report">打印报告</button></div><button id="to-gifts-bottom" class="button primary" type="button">去选礼物</button></div>
       </section>

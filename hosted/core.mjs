@@ -137,6 +137,16 @@ function parseJSON(text) {
   try { doc=JSON.parse(text); } catch { throw new Error('JSON 格式无效。'); }
   if (record(doc)) checkGroup(doc);
   if(isWetraceJSON(doc))return parseWetraceJSON(doc);
+  if(record(doc) && Object.hasOwn(doc,'blob_type')){
+    if(doc.blob_type!=='chat'||!record(doc.blob_data)||!Array.isArray(doc.blob_data.messages))throw new Error('仅支持包含 blob_data.messages 的 Memobase Chat JSON。');
+    const messages=doc.blob_data.messages;
+    checkSize(messages);
+    return messages.map((row,i)=>{
+      if(!record(row)||!['user','assistant'].includes(row.role))throw new Error(`第 ${i+1} 条 Memobase 消息的角色须为 user 或 assistant。`);
+      if(typeof row.content!=='string')throw new Error(`第 ${i+1} 条 Memobase 消息的内容须为文本。`);
+      return {row:i+1,sender:clean(row.alias),text:body(row.content),stamp:timestamp(row.created_at),own:row.role==='user',session:''};
+    });
+  }
   let rows=Array.isArray(doc)?doc:record(doc)?doc.messages ?? doc.data:null;
   if (record(rows)) rows=rows.messages;
   if (!Array.isArray(rows)) throw new Error('JSON 须为消息数组或包含 messages 数组。');
@@ -904,19 +914,21 @@ function synthesisPacket(report,maxChars=2000,focusRole=null){
   return {available:true,reason:eventMode?'优先保留反证、跨会话与跨日期原话；只在所列证据范围内归纳，不能代表未读聊天。':'仅用各方最多8条已核验原话归纳；缺乏重复证据的维度留空。',role:focusRole,profiles,chat_messages:messages(),ledgers,evidence_count:totalAdded,context_chars:size(),evidence_omitted:selections.self.length+selections.partner.length-totalAdded};
 }
 function escapeMD(value){return String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replace(/[\\`*_{}\[\]()#+.!|]/gu,'\\$&').replace(/\r?\n/gu,' ');}
-export function reportMarkdown(report){
-  const lines=['# 聊天画像与选礼报告','',...report.template.sections.slice(0,1).map(s=>'## '+s.title),'','共 '+report.conversation.message_count+' 条文本消息；全部参与本地规则分析。',
+export function reportMarkdown(report, roleFilter=null){
+  const title=roleFilter==='self'?'我的独立画像报告':roleFilter==='partner'?'对方的独立画像报告':'聊天画像与选礼报告';
+  const lines=['# '+title,'',...report.template.sections.slice(0,1).map(s=>'## '+s.title),'','共 '+report.conversation.message_count+' 条文本消息；全部参与本地规则分析。',
     report.semantic.mode==='model-assisted'?'模型：'+escapeMD(report.semantic.model_name||'已配置模型')+'。模型处理 '+report.semantic.processed_messages+' 条消息中的 '+report.semantic.processed_chars+' 字符 / 全部 '+report.semantic.total_chars+' 字符；'+escapeMD(report.semantic.selection_strategy):'本报告为本地规则分析，尚未调用语言模型。',''];
   if(report.semantic.pipeline==='events-v2')lines.push('处理路径：会话分段 → 事件提取 → 情境行为 → 跨会话归纳。','', '会话 '+report.semantic.session_count+' 个；核验事件 '+(report.semantic.accepted_events||0)+' 个；成功片段 '+report.semantic.successful_batches+' / '+report.semantic.total_batches+'；失败 '+report.semantic.failed_batches+' 个。',report.semantic.interpretation_note||'',report.semantic.plan_truncated?'计划达到容量上限，未计划内容尚未进入模型。':'','');
-  const quoteLines=evidence=>evidence.map(e=>'> '+escapeMD(e.quote)+' — '+escapeMD(e.message_id)+' / '+escapeMD(e.role)+' / 来源 '+e.source_row+(e.timestamp?' / '+escapeMD(e.timestamp):''));
+  const quoteLines=evidence=>evidence.filter(e=>!roleFilter||e.role===roleFilter).map(e=>'> '+escapeMD(e.quote)+' — '+escapeMD(e.message_id)+' / '+escapeMD(e.role)+' / 来源 '+e.source_row+(e.timestamp?' / '+escapeMD(e.timestamp):''));
   const kinds={want:'愿望线索',like:'兴趣线索',avoid:'忌讳线索',owns:'已有物品线索'},levels={direct:'模型理解 · 引文已核验',inferred:'模型推测，待确认',user_confirmed:'用户已确认',observed:'表达观察'},levelLabel=item=>item.level==='user_confirmed'?levels.user_confirmed:['rules','unverified-rule','unreconciled-rule'].includes(item.source)?'规则候选 · 待确认':levels[item.level]||item.level;
-  for(const role of ROLES){const p=report.profiles[role];lines.push('## '+(role==='self'?'我的人物画像':'对方的人物画像'),'','该方消息 '+p.message_count+' 条。',p.limits.note||'');
+  for(const role of roleFilter?[roleFilter]:ROLES){const p=report.profiles[role];lines.push('## '+(role==='self'?'我的人物画像':'对方的人物画像'),'','该方消息 '+p.message_count+' 条。',p.limits.note||'');
     if(p.events?.length){lines.push('### 事件与情境','');for(const event of p.events){lines.push('#### '+escapeMD(event.label),'','会话 '+escapeMD(event.session_id)+'；类型 '+escapeMD(event.kind)+'；模型原始立场 '+escapeMD(event.stance)+'；核对后状态：'+levelLabel(event)+'。',event.context?'情境：'+escapeMD(event.context):'',event.behavior?'行为：'+escapeMD(event.behavior):'',event.outcome?'已知结果：'+escapeMD(event.outcome):'结果：聊天未说明。','',...quoteLines(event.evidence));if(event.counter_evidence.length)lines.push('','反证与相反线索：','',...quoteLines(event.counter_evidence));lines.push('');}if(p.limits.events_omitted)lines.push('另有 '+p.limits.events_omitted+' 个事件未在摘要展开，全部约束仍在当前会话内参与筛选。','');}
     if(p.unresolved_constraints?.length){lines.push('### 需要核对的约束','');for(const c of p.unresolved_constraints)lines.push('- '+escapeMD(c.label)+'：'+escapeMD(c.reason),'',...quoteLines(c.evidence),'');}
     for(const item of p.preferences){lines.push('### '+kinds[item.kind]+'：'+escapeMD(item.label),'',levelLabel(item)+'；状态：'+item.status+'；支持消息 '+item.support_count+' 条。','',...quoteLines(item.evidence));if(item.counter_evidence.length)lines.push('','反证或较早的相反线索：','',...quoteLines(item.counter_evidence));lines.push('');}
     for(const [field,title] of [['behavior_patterns','表达与行为观察'],['personality_hypotheses','人物倾向假设'],['gifting_style','送礼与庆祝风格']]){lines.push('### '+title,'');if(!p[field].length)lines.push('证据不足，留空。','');for(const entry of p[field]){lines.push('- '+escapeMD(entry.label)+(entry.description?'：'+escapeMD(entry.description):entry.behavior?'：'+escapeMD(entry.behavior):'')+'（'+levelLabel(entry)+'）',entry.context?'适用情境：'+escapeMD(entry.context):'','',...quoteLines(entry.evidence),'');if(entry.counter_evidence?.length)lines.push('反证与适用限制：','',...quoteLines(entry.counter_evidence),'');}}
     lines.push('### 待确认','',...p.unknowns.map(text=>'- '+escapeMD(text)),'');
   }
+  if(roleFilter)return lines.concat('## 保存与隐私','','仅包含所选一方的画像与引文，不含完整聊天或送礼建议。模型解释仍需本人确认。','').join('\n');
   lines.push('## 双方互动与庆祝偏好','','活跃天数：'+report.interaction.active_days+'；发言切换次数：'+report.interaction.speaker_switches+'。统计只描述本次记录，不衡量关系质量。','',...report.relationship_context.shared_interests.map(p=>'- 共同兴趣：'+escapeMD(p.label)),...report.relationship_context.unknowns.map(p=>'- '+escapeMD(p)),'','## 冲突、未知与待确认问题','',...report.questions.map(q=>'- '+escapeMD(q.question)),'','## 送礼动机与推荐','');
   if(report.gifts){const g=report.gifts;lines.push('场合：'+escapeMD(g.occasion)+'；预算上限：¥'+g.budget_cny+'；收礼人：'+(g.recipient==='self'?'我':'对方')+'。','',...g.delivery_advice.map(v=>'- '+escapeMD(v)),'');for(const p of g.products)lines.push('### '+escapeMD(p.name),'','参考价 ¥'+p.price_cny+'；店铺 '+escapeMD(p.shop||'待核验')+'；核验日期 '+escapeMD(p.verified_on||'未提供'),'','[商品详情]('+p.url+')','',escapeMD(p.reason),'',...quoteLines(p.evidence),...p.warnings.map(v=>'- '+escapeMD(v)),'');for(const idea of g.ideas)lines.push('### 选品方向：'+escapeMD(idea.title),'',escapeMD(idea.reason),'',escapeMD(idea.price_note),'','[淘宝搜索]('+idea.search_url+')','',...quoteLines(idea.evidence),'');if(g.excluded_terms.length)lines.push('已应用排除条件：'+g.excluded_terms.map(escapeMD).join('、')+'。'+(g.excluded_terms_omitted?'另有 '+g.excluded_terms_omitted+' 项排除条件未在摘要展示，筛选时已全部应用。':''),'');}
   else lines.push('尚未填写送礼需求。','');lines.push('## 保存与隐私','','本报告为固定模板摘要，原始聊天不会自动保存或随本报告完整导出。原话证据来自本次聊天；模型解释仍需本人确认。','');return lines.join('\n');
@@ -955,6 +967,14 @@ export class AnalysisSession{
         const revision=this.revision,conversation=await normalizeRecords(pending.records,pending.format,{...payload,onProgress:progress,cancelled:()=>cancelled()||revision!==this.revision});if(cancelled())throw new Error('导入已取消。');this.conversation=conversation;this.names=inspectRecords(pending.records,pending.format).speakers;this.pending=null;this.resetAnalysis();return {summary:conversationSummary(conversation),preview:this.preview(),warnings:inspectRecords(pending.records,pending.format).warnings};
       }
       if(type==='preview')return this.preview(payload);
+      if(type==='export-chat'){
+        const conversation=this.requireConversation();
+        if(!conversation.messages.length)throw new Error('没有可导出的文本消息。');
+        const messages=conversation.messages.map(({role,text,timestamp})=>({
+          role:role==='self'?'user':'assistant',content:text,...(timestamp?{created_at:timestamp}:{}),
+        }));
+        return {filename:'memobase-chat.json',mime:'application/json;charset=utf-8',content:JSON.stringify({blob_type:'chat',blob_data:{messages}})};
+      }
       if(type==='edit'||type==='delete'){
         const conv=this.requireConversation(),index=conv.messages.findIndex(m=>m.id===payload.message_id);if(index<0)throw new Error('消息已不存在，请刷新预览。');const message=conv.messages[index];
         if(type==='delete'||payload.remove){conv.characters-=message.text.length;conv.messages.splice(index,1);}
@@ -1024,7 +1044,16 @@ export class AnalysisSession{
         return {report:publicReport(result.report),gifts:result.gifts};
       }
       if(type==='export'){
-        const edits=payload.edits??this.edits;if(!this.latestReport||JSON.stringify(edits)!==JSON.stringify(this.edits)){const changes=validateEdits(edits);this.saveReview(reviewReport(this.requireReport(),changes,this.recipient,this.confirmedEvidence),changes,this.recipient);}const report=publicReport(this.latestReport||this.requireReport()),json=payload.format==='json';return {filename:'wechat-gift-report.'+(json?'json':'md'),mime:json?'application/json;charset=utf-8':'text/markdown;charset=utf-8',content:json?JSON.stringify(report,null,2):reportMarkdown(report)};
+        const role=payload.role??null;
+        if(role!==null&&(!ROLES.includes(role)||payload.format!=='markdown'))throw new Error('请选择有效的人物报告。');
+        const edits=payload.edits??this.edits;
+        if(!this.latestReport||JSON.stringify(edits)!==JSON.stringify(this.edits)){
+          const changes=validateEdits(edits);
+          this.saveReview(reviewReport(this.requireReport(),changes,this.recipient,this.confirmedEvidence),changes,this.recipient);
+        }
+        const report=publicReport(this.latestReport||this.requireReport()),json=payload.format==='json';
+        const filename=role?`wechat-profile-${role}.md`:'wechat-gift-report.'+(json?'json':'md');
+        return {filename,mime:json?'application/json;charset=utf-8':'text/markdown;charset=utf-8',content:json?JSON.stringify(report,null,2):reportMarkdown(report,role)};
       }
       if(type==='profile-page'){const report=this.latestReport||this.requireReport(),role=payload.role||'partner';if(!ROLES.includes(role))throw new Error('请选择有效人物。');const offset=boundedInteger(payload.offset,0,0,50000),limit=boundedInteger(payload.limit,30,1,100);return {role,total:report.profiles[role].preferences.length,offset,preferences:clone(report.profiles[role].preferences.slice(offset,offset+limit))};}
       throw new Error('不支持的操作。');
