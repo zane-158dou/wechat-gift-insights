@@ -4,16 +4,18 @@ import {setupGifts} from './report-gifts.mjs';
 
 const $ = id => document.getElementById(id);
 const node = (tag,text) => { const e=document.createElement(tag); if(text!=null)e.textContent=text; return e; };
-let config=null, settings=null, parsed=null, reports=null, controller=null, reading=false, giftCleanup;
+let config=null, settings=null, parsed=null, reports=null, controller=null, reading=false, checking=false, giftCleanup;
 const message = (id,text) => { $(id).textContent=text; };
 function error(text=''){ message('error',text); $('error').classList.toggle('hidden',!text); }
 function refresh(){
-  const locked=reading||Boolean(controller);
+  const locked=reading||checking||Boolean(controller);
   $('generate').disabled=locked||!parsed||!settings||!$('remote-consent').checked;
   $('remote-consent').disabled=locked||!parsed||!settings;
   for(const id of ['chat-file','pick-file','load-sample','config-retry','custom-api-key','custom-model','custom-provider','activate-pro'])$(id).disabled=locked;
   $('model-mode').disabled=locked||!config||!$('model-mode').value;
   $('save-model').disabled=$('model-mode').disabled;
+  $('check-model').hidden=$('model-mode').value!=='custom';
+  $('check-model').disabled=locked||!settings||settings.mode!=='custom';
   $('cancel-run').hidden=!controller;
 }
 function resetReports(){reports=null;$('report-cards').replaceChildren();$('to-gifts').hidden=true;message('run-status','导入聊天、确认模型与授权后，即可生成两份独立报告。');}
@@ -44,6 +46,19 @@ $('model-form').onsubmit=event=>{event.preventDefault();error();const mode=$('mo
   if(mode==='custom'&&(!api_key||!model)){error('请填写模型名称和 API Key。');return;}
   if(!mode)return;settings={mode,provider:$('custom-provider').value,model,api_key:mode==='custom'?api_key:''};
   message('config-state','已确认本次设置，调用模型时验证权限。');refresh();};
+$('check-model').onclick=async()=>{
+  if($('check-model').disabled)return;
+  checking=true;refresh();error();message('config-state','正在用虚构消息测试连接…');
+  try{
+    const {provider,model,api_key}=settings;
+    const r=await fetch('/api/models/check',{method:'POST',credentials:'same-origin',redirect:'error',
+      headers:{'content-type':'application/json','x-wgi-request':'1'},
+      body:JSON.stringify({tier:'pro',provider,model,api_key,consent:true,remote_consent:true})});
+    const result=await r.json();
+    if(!r.ok||result.ok!==true)throw Error(result.error||'连接测试未通过。');
+    message('config-state','连接测试通过，可以生成报告。');
+  }catch(e){message('config-state','连接测试未通过。');error(e.message);}finally{checking=false;refresh();}
+};
 $('activate-pro').onclick=async()=>{try{const r=await fetch('/api/activate',{method:'POST',headers:{'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({token:$('activation-code').value})});const b=await r.json();if(!r.ok)throw Error(b.error);$('activation-code').value='';await capabilities();}catch(e){error(e.message);}};
 function download(blob,name){const a=node('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
 async function load(file){if(!file||reading||controller)return;reading=true;parsed=null;resetReports();error();$('remote-consent').checked=false;$('export-chat').hidden=true;$('participants').replaceChildren();message('file-heading',file.name);refresh();
