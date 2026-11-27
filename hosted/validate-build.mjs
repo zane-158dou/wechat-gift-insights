@@ -19,7 +19,8 @@ assert.deepEqual(JSON.parse(assets['/release.json'].body),release,'Development a
 assert.equal(config.limits.max_messages,60000);assert.equal(config.limits.max_zip_bytes,512*1024*1024);
 assert.equal(config.free.mode,'browser');assert.equal(config.pro.payment_configured,false);
 assert.ok(assets['/index.html'].body.includes('v'+version));
-const required=['/index.html','/app.js','/app.css','/analysis-worker.js','/core.mjs','/semantic-pipeline.mjs','/zip-reader.mjs','/model-runtime.mjs','/model-worker.js'];
+assert.match(assets['/index.html'].body,/src="\.\/workbench\.mjs\?v=/);
+const required=['/index.html','/workbench.mjs','/chat-import.mjs','/chat-reports.mjs','/report-gifts.mjs','/app.css','/core.mjs'];
 for(const path of required){
   const result=await response(path+'?v='+release.asset_revision);
   assert.equal(result.status,200,path);assert.ok((await result.text()).length>0,path);

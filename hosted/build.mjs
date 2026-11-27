@@ -21,7 +21,7 @@ assets['/model-worker.js']={body:runtime.outputFiles[0].text,type:'text/javascri
 const revision=createHash('sha256').update(JSON.stringify(assets)).digest('hex').slice(0,12);
 const {version}=JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
 assets['/release.json']={body:JSON.stringify({version,asset_revision:revision,source_commit:sourceCommit}),type:'application/json; charset=utf-8'};
-for(const asset of Object.values(assets))for(const file of ['app.js','app.css','analysis-worker.js','core.mjs','semantic-pipeline.mjs','model-runtime.mjs','model-worker.js','zip-reader.mjs'])for(const quote of ['"',"'"])for(const prefix of ['/','./']){
+for(const asset of Object.values(assets))for(const file of Object.keys(assets).filter(key=>/\.(?:m?js|css)$/.test(key)).map(key=>key.slice(1)))for(const quote of ['"',"'"])for(const prefix of ['/','./']){
   const needle=quote+prefix+file+quote;
   asset.body=asset.body.replaceAll(needle,quote+prefix+file+'?v='+revision+quote);
 }
