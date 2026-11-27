@@ -57,13 +57,25 @@ export async function generateReports(parsed, {mode, provider, model, api_key, c
   if (consent !== true || !['custom','cloud'].includes(mode)) throw new Error('请选择模型，并确认双方同意向供应商发送片段。');
   const config = mode === 'cloud' ? {tier:'free'} : {tier:'pro', provider, model, api_key};
   async function ask(stage, data) {
-    signal?.throwIfAborted();
     const items = reportInput(stage, data);
-    const response = await fetch('/api/models/report-' + stage, {method:'POST', credentials:'same-origin', redirect:'error', signal,
-      headers:{'content-type':'application/json','x-wgi-request':'1'}, body:JSON.stringify({...config, consent:true, remote_consent:true, ...data})});
-    const result = await response.json(); signal?.throwIfAborted();
-    if (!response.ok) throw Object.assign(new Error(result.error || '报告模型请求失败。'), {code:result.code, status:response.status});
-    return reportOutput(stage, result, items);
+    for(let attempt=0;;attempt++){
+      signal?.throwIfAborted();
+      const response = await fetch('/api/models/report-' + stage, {method:'POST', credentials:'same-origin', redirect:'error', signal,
+        headers:{'content-type':'application/json','x-wgi-request':'1'}, body:JSON.stringify({...config, consent:true, remote_consent:true, ...data})});
+      const result = await response.json(); signal?.throwIfAborted();
+      const wait = Number(result.retry_after_seconds);
+      if(attempt<2&&response.status===429&&result.code==='MODEL_RATE_LIMIT'&&Number.isInteger(wait)&&wait>=1&&wait<=60){
+        onProgress?.(`站点限流，${wait} 秒后继续当前批次…`);
+        await new Promise((resolve,reject)=>{
+          const stop=()=>{clearTimeout(timer);reject(signal.reason);};
+          const timer=setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve();},wait*1000);
+          signal?.addEventListener('abort',stop,{once:true});if(signal?.aborted)stop();
+        });
+        continue;
+      }
+      if (!response.ok) throw Object.assign(new Error(result.error || '报告模型请求失败。'), {code:result.code, status:response.status});
+      return reportOutput(stage, result, items);
+    }
   }
   const reports = [];
   for (const side of [0,1]) {

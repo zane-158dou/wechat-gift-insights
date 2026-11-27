@@ -14,6 +14,16 @@ test('public default requires no API key and exposes no endpoint or secret',asyn
   assert.equal(body.version, (await import('../hosted/package.json', {with:{type:'json'}})).default.version);assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
+test('default cloud fetch keeps the Worker global receiver',async t=>{
+  t.mock.method(globalThis,'fetch',async function(url){
+    if(this!==globalThis)throw new TypeError('Illegal invocation');
+    assert.equal(url,PROVIDERS.deepseek.url);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'{"ok":true}'}}]});
+  });
+  const res=await createApp().fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
+  assert.equal(res.status,200);
+  assert.equal((await res.json()).ok,true);
+});
 test('public cloud default cannot consume owner key anonymously',async()=>{
   let calls=0;const app=createApp({fetchImpl:async()=>{calls++;return response();}});
   const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,tier:'free'}),{WGI_FREE_CLOUD_ENABLED:'1',WGI_MODEL_API_KEY:'owner-secret'});

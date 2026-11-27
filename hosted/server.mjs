@@ -106,7 +106,8 @@ async function reserveTeamRequest(env,userId,stamp,crypt){
   }catch{throw new AppError('站点云模型的额度暂时无法核验。可选择设备端或自带密钥。',503,'MODEL_QUOTA_UNAVAILABLE',false,'quota');}
   if(!rows.length)throw new AppError('今天的站点云模型额度已用完。额度在北京时间每日 08:00 重置，可先使用设备端模型或自带密钥。',429,'MODEL_TEAM_DAILY_QUOTA',false,'quota');
 }
-export function createApp({assets={},fetchImpl=globalThis.fetch,now=Date.now,crypt=globalThis.crypto,upstreamTimeoutMs=75000}={}){
+// Worker runtime methods require the global receiver; avoid a detached fetch.
+export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...args),now=Date.now,crypt=globalThis.crypto,upstreamTimeoutMs=75000}={}){
   const rates=new Map();let active=0;
   function rateLimit(key){
     const stamp=now();let value=rates.get(key);
