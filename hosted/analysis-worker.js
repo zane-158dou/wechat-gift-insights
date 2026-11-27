@@ -1,8 +1,8 @@
 import {AnalysisSession} from './core.mjs';
 import {extractWetraceJsonFromZip} from './zip-reader.mjs';
 
-// The UI receives at most one preview page, compact reports and bounded model
-// packets. Source files and full conversations are never posted back to it.
+// Normal UI updates receive one preview page, compact reports or bounded model
+// packets. Only an explicit export sends the full normalized, redacted chat.
 const session = new AnalysisSession({onProgress: progress => self.postMessage(progress)});
 self.addEventListener('message', async event => {
   const {id, type, payload = {}} = event.data || {};
