@@ -1,4 +1,6 @@
-// Browser and Worker use the same wire format. The model sees one speaker at a time.
+import {buildPortraitContext, contextInput, contextOutput} from './portrait-context.mjs';
+
+// Extraction and audit use one speaker at a time. Context review uses both sides.
 const BATCH_BUDGET = 11500;
 const BATCH_ROWS = 100;
 const CONTEXT_MARGIN = 160;
@@ -12,6 +14,7 @@ const bad = () => { throw new TypeError('报告片段格式无效。'); };
 const invalid = () => { throw Object.assign(new Error('模型返回的报告格式无效。'), {code:'MODEL_OUTPUT_INVALID'}); };
 
 export function reportInput(stage, data) {
+  if (stage === 'context') return contextInput(data);
   const items = stage === 'extract' ? data.rows : data.candidates;
   if (!Array.isArray(items) || !items.length || items.length > (stage === 'extract' ? BATCH_ROWS : REVIEW_BATCH)) bad();
   if (stage === 'extract') {
@@ -36,18 +39,19 @@ export function reportInput(stage, data) {
 // Preserve the browser-facing zero-based indices while the provider uses the
 // same one-based keys and field names as the Memobase Demo.
 export function reportProviderInput(stage, items) {
-  if (stage === 'extract') return items;
+  if (stage !== 'audit') return items;
   return items.map(({fact, quote, date, context}, i) => ({key:i+1, fact, quote, date, message:context}));
 }
 
 export function reportProviderOutput(stage, output, items) {
-  if (stage === 'extract') return reportOutput(stage, output, items);
+  if (stage !== 'audit') return reportOutput(stage, output, items);
   const keep = output?.keep;
   if (!Array.isArray(keep) || keep.some(key => !Number.isInteger(key) || key < 1 || key > items.length)) invalid();
   return {keep:[...new Set(keep.slice(0, REPORT_LIMIT).map(key => key-1))]};
 }
 
 function reportOutput(stage, output, items) {
+  if (stage === 'context') return contextOutput(output,items);
   if (stage === 'audit') {
     if (!Array.isArray(output?.keep) || output.keep.length > REPORT_LIMIT ||
         output.keep.some(index => !Number.isInteger(index) || index < 0 || index >= items.length)) invalid();
@@ -111,13 +115,11 @@ function waitForRetry(seconds, signal) {
 const retryable = new Set(['MODEL_OUTPUT_INVALID','MODEL_OUTPUT_TRUNCATED','MODEL_STREAM_INTERRUPTED',
   'MODEL_TASK_TIMEOUT','MODEL_PROVIDER_CONNECT','MODEL_TRANSPORT']);
 
-export async function generateReports(parsed, {mode, provider, model, api_key, consent, signal, onProgress, checkpoint=[]} = {}) {
+function reportRequester({mode, provider, model, api_key, consent, signal, onProgress} = {}) {
   signal?.throwIfAborted();
   if (consent !== true || !['custom','cloud'].includes(mode)) throw new Error('请选择模型，并确认双方同意向供应商发送片段。');
   const config = mode === 'cloud' ? {tier:'free'} : {tier:'pro', provider, model, api_key};
-  let step = 0;
-
-  async function request(stage, data) {
+  return async function request(stage, data) {
     const items = reportInput(stage, data);
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
@@ -125,7 +127,7 @@ export async function generateReports(parsed, {mode, provider, model, api_key, c
       try {
         response = await fetch('/api/models/report-' + stage, {method:'POST', credentials:'same-origin', redirect:'error', signal,
           headers:{'content-type':'application/json','x-wgi-request':'1'},
-          body:JSON.stringify({...config, consent:true, remote_consent:true, ...data})});
+          body:JSON.stringify({...config, consent:true, remote_consent:true, ...(stage === 'context' ? items : data)})});
         result = await response.json();
       } catch {
         signal?.throwIfAborted();
@@ -142,7 +144,12 @@ export async function generateReports(parsed, {mode, provider, model, api_key, c
       if (!response.ok) throw Object.assign(new Error(result?.error || '报告模型请求失败。'), {code:result?.code, status:response.status});
       return reportOutput(stage, result, items);
     }
-  }
+  };
+}
+
+export async function generateReports(parsed, {signal,onProgress,checkpoint=[],...options} = {}) {
+  const request = reportRequester({...options,signal,onProgress});
+  let step = 0;
 
   async function recover(stage, data, depth = 0) {
     const key = stage === 'extract' ? 'rows' : 'candidates';
@@ -221,4 +228,27 @@ export async function generateReports(parsed, {mode, provider, model, api_key, c
   }
   signal?.throwIfAborted();
   return reports;
+}
+
+export async function reviewReportContext(parsed, reports, {recollection='', ...options} = {}) {
+  const request = reportRequester(options);
+  const input = buildPortraitContext(parsed.rows,reports,recollection);
+  if (new Set(input.rows.map(row => row.side)).size < 2) {
+    return {sampledCount:0,profiles:[{side:0,insights:[]},{side:1,insights:[]}]};
+  }
+  const {profiles} = await request('context',input);
+  const rows = new Map(input.rows.map(row => [row.id,row]));
+  const nativeIds = new Map(parsed.rows.filter(row => rows.has(row.id)).map(row => [row.id,row.serverId]));
+  function evidence(items) {
+    return items.map(item => {
+      const {side,date,reply_to,quote_preview} = rows.get(item.id);
+      const quoted = rows.get(reply_to);
+      return {...item,side,date,serverId:nativeIds.get(item.id),quote_preview,reply:quoted && {
+        id:quoted.id,side:quoted.side,date:quoted.date,text:quoted.text,serverId:nativeIds.get(quoted.id),
+      }};
+    });
+  }
+  return {sampledCount:input.rows.length,profiles:profiles.map(({side,insights}) => ({
+    side,insights:insights.map(point => ({...point,evidence:evidence(point.evidence),counter_evidence:evidence(point.counter_evidence)})),
+  }))};
 }
