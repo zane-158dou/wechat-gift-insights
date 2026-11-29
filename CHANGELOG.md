@@ -1,6 +1,10 @@
 # 版本记录
 
-每个版本一到两行摘要。详细说明见对应的发布文档。版本号同时用于 Python 包、公开网站和 git 标签（`v<版本号>`）；发布步骤见 [docs/release-process.md](docs/release-process.md)。
+每个版本一到两行摘要。详细说明见对应的发布文档。历史版本同时用于 Python 包、公开网站和 git 标签；0.9.0 为托管网站独立升级，Python 包保持原版。发布步骤见 [docs/release-process.md](docs/release-process.md)。
+
+## [0.9.0] - 2026-11-29
+
+托管工作台接入证据可追溯的双人结构化画像、跨日期变化、关系和双向观察，以及可选 Honcho 长期记忆；保留原模型 API 调用，按语义类型确认选礼，区分新旧限制与未解决冲突。真实样本本地导入与完整分批测试、290 项 Node 回归和浏览器流程验证通过；未以模拟调用冒充真实云推理。详见 [发布与验证说明](docs/release-0.9.0.md)。
 
 ## [0.8.0] - 2026-11-27
 
@@ -48,3 +52,4 @@
 
 [0.5.0]: https://github.com/zane-158dou/wechat-gift-insights/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/zane-158dou/wechat-gift-insights/releases/tag/v0.4.0
+

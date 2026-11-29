@@ -1,26 +1,29 @@
 import {importChat} from './chat-import.mjs';
-import {generateReports, reviewReportContext} from './chat-reports.mjs';
+import {generateStructuredProfiles,structuredMarkdown,adaptReportsForGifts} from './structured-profiles.mjs';
+import {renderStructuredReport} from './profile-view.mjs';
+import {makeProfileDemo} from './profile-demo.mjs';
+import {setupHoncho} from './honcho-ui.mjs';
 import {setupGifts} from './report-gifts.mjs';
 
 const $ = id => document.getElementById(id);
 const node = (tag,text) => { const e=document.createElement(tag); if(text!=null)e.textContent=text; return e; };
 let config=null, settings=null, parsed=null, reports=null, controller=null, reading=false, checking=false, giftCleanup;
-let reportCheckpoint=[], portraitContext=null;
+let reportCheckpoint=[], structured=null, memory='', honchoUI=null, honchoBusy=false;
 const message = (id,text) => { $(id).textContent=text; };
 function error(text=''){ message('error',text); $('error').classList.toggle('hidden',!text); }
 function refresh(){
-  const locked=reading||checking||Boolean(controller);
+  const locked=reading||checking||Boolean(controller)||honchoBusy;
   $('generate').disabled=locked||!parsed||!settings||!$('remote-consent').checked;
   $('remote-consent').disabled=locked||!parsed||!settings;
   $('context-note').disabled=locked||!parsed;
-  for(const id of ['chat-file','pick-file','load-sample','config-retry','custom-api-key','custom-model','custom-provider','activate-pro'])$(id).disabled=locked;
+  for(const id of ['chat-file','pick-file','load-sample','view-demo','config-retry','custom-api-key','custom-model','custom-provider','activate-pro','person-name-0','person-name-1','profile-scope'])$(id).disabled=locked;
   $('model-mode').disabled=locked||!config||!$('model-mode').value;
   $('save-model').disabled=$('model-mode').disabled;
   $('check-model').hidden=$('model-mode').value!=='custom';
   $('check-model').disabled=locked||!settings||settings.mode!=='custom';
-  $('cancel-run').hidden=!controller;
+  $('cancel-run').hidden=!controller;honchoUI?.refresh();
 }
-function resetReports(){reports=null;portraitContext=null;$('report-cards').replaceChildren();$('to-gifts').hidden=true;message('run-status','导入聊天、确认模型与授权后，即可生成两份独立报告。');}
+function resetReports(){reports=null;structured=null;$('report-cards').replaceChildren();$('shared-profiles').replaceChildren();$('report-coverage').hidden=true;$('report-exports').hidden=true;$('to-gifts').hidden=true;$('run-progress').hidden=true;message('run-status','导入聊天、确认模型与授权后，即可生成双方结构化画像。');}
 function invalidate(){settings=null;reportCheckpoint=[];$('remote-consent').checked=false;message('config-state','设置尚未确认。');refresh();}
 function modeChanged(){invalidate();$('custom-fields').hidden=$('model-mode').value!=='custom';}
 async function capabilities(){
@@ -66,124 +69,96 @@ $('check-model').onclick=async()=>{
 };
 $('activate-pro').onclick=async()=>{try{const r=await fetch('/api/activate',{method:'POST',headers:{'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({token:$('activation-code').value})});const b=await r.json();if(!r.ok)throw Error(b.error);$('activation-code').value='';await capabilities();}catch(e){error(e.message);}};
 function download(blob,name){const a=node('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
-async function load(file){if(!file||reading||controller)return;reading=true;parsed=null;reportCheckpoint=[];resetReports();error();$('context-note').value='';$('remote-consent').checked=false;$('export-chat').hidden=true;$('participants').replaceChildren();message('file-heading',file.name);refresh();
-  try{parsed=await importChat(file,{onProgress:(done,total)=>message('file-detail',`本地读取 ${Math.round(100*done/total)}%`)});
-    message('participants',parsed.names.map((n,i)=>`${n}：${parsed.counts[i]} 条`).join('　/　'));message('file-detail',`标准 JSON 已就绪 · 略过 ${parsed.omitted} 条系统或空记录`);$('export-chat').hidden=false;
-  }catch(e){error(e.message);message('file-detail','未导入，请重新选择双人聊天 JSON。');}finally{reading=false;refresh();}}
+function identity(){
+  if(!parsed)return;
+  $('identity-fields').hidden=false;
+  const preview=$('identity-preview');preview.replaceChildren();
+  for(const side of [0,1]){
+    $(`person-name-${side}`).value=parsed.names[side];
+    const row=parsed.rows.find(r=>r.side===side&&r.eligible);
+    preview.append(node('strong',`发送方 ${side?'B':'A'} · ${parsed.names[side]}`),node('blockquote',row?row.text.slice(0,120):'没有可读文字'));
+  }
+  message('identity-hint',parsed.source==='wetrace'?'请核对导出文件中的两位发送者；下面的名称只影响展示，原始消息编号保持不变。':'标准 JSON 中 user 对应 A、assistant 对应 B。这只是导出标签，两边都可以是真实人物。请核对称呼。');
+  message('participants',parsed.names.map((n,i)=>`${n}：${parsed.counts[i].toLocaleString('zh-CN')} 条`).join('　/　'));
+}
+function readNames(){
+  const names=[0,1].map(i=>$(`person-name-${i}`).value.trim());
+  if(names.some(n=>!n)||names[0]===names[1])throw Error('请填写两个不同的称呼，便于核对证据归属。');
+  parsed.names=names;return names;
+}
+function inputChanged(){
+  if(!parsed)return;
+  try{readNames();}catch(e){error(e.message);return;}
+  reportCheckpoint=[];resetReports();honchoUI?.reset({identityChanged:true});identity();error();
+}
+for(const side of [0,1])$(`person-name-${side}`).onchange=inputChanged;
+async function load(file){
+  if(!file||reading||controller||honchoBusy)return;
+  reading=true;parsed=null;reportCheckpoint=[];resetReports();honchoUI?.reset({newImport:true});error();$('context-note').value='';$('remote-consent').checked=false;$('export-chat').hidden=true;$('identity-fields').hidden=true;$('participants').replaceChildren();message('file-heading',file.name);refresh();
+  try{
+    parsed=await importChat(file,{onProgress:(done,total)=>message('file-detail',`本地读取 ${Math.round(100*done/total)}%`)});
+    const summary=parsed.source==='wetrace'?['WeTrace 已转换为标准聊天 JSON',`略过 ${parsed.omitted} 条非正文或身份不明记录`,parsed.orderOnly&&'请核对首次出现的发言人'].filter(Boolean).join(' · '):`标准 JSON 已就绪 · 略过 ${parsed.omitted} 条系统或空记录`;
+    identity();message('file-detail',summary);$('export-chat').hidden=false;
+  }catch(e){error(e.message);message('file-detail','未导入，请重新选择双人聊天 JSON。');}
+  finally{reading=false;refresh();}
+}
 $('pick-file').onclick=()=>$('chat-file').click();$('chat-file').onchange=e=>{load(e.target.files[0]);e.target.value='';};
 $('dropzone').ondragover=e=>e.preventDefault();$('dropzone').ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0]);};
-$('load-sample').onclick=()=>{
-  const messages=[
-    ['小林','2026-05-01T19:00:00+08:00','我每周去游泳，周末喜欢拍建筑。'],
-    ['小禾','2026-05-01T19:01:00+08:00','我喜欢手冲咖啡，今年想买一台便携磨豆机。'],
-    ['小林','2026-05-01T19:02:00+08:00','周六要不要一起去听室内乐？'],
-    ['小林','2026-05-01T19:03:00+08:00','还是不去了？'],
-    ['小禾','2026-05-01T19:04:00+08:00','我去，刚才在查末班车。\n↪ 还是不去了？','104'],
-    ['小林','2026-05-01T19:05:00+08:00','那周六七点在音乐厅门口见。'],
-    ['小禾','2026-05-01T19:06:00+08:00','好，七点见。'],
-    ['小禾','2026-05-10T19:00:00+08:00','上次那场室内乐我临时加班，最后没去。白天的场次我倒是还想听。'],
-  ].map(([sender,datetime,content,replyToServerId],index)=>({sender,datetime,content,serverId:String(101+index),...(replyToServerId && {replyToServerId})}));
-  load(new File([JSON.stringify({messages})],'虚构聊天.json',{type:'application/json'}));
+$('load-sample').onclick=()=>{const demo=makeProfileDemo();load(new File([demo.parsed.standard],'虚构双人聊天.json',{type:'application/json'}));};
+$('view-demo').onclick=()=>{
+  if(reading||controller||honchoBusy)return;
+  const demo=makeProfileDemo();reportCheckpoint=[];resetReports();honchoUI?.reset({newImport:true});parsed=demo.parsed;structured=demo.report;
+  $('context-note').value='';$('remote-consent').checked=false;message('file-heading','虚构双人聊天.json');message('file-detail','14 条虚构消息 · 仅用于演示');$('export-chat').hidden=false;identity();showReports();
+  message('run-status','虚构演示 · 未调用模型。这份演示不是上传聊天的分析结果。');error();refresh();$('reports-title').focus();
 };
 $('export-chat').onclick=()=>{if(parsed)download(parsed.standard,'memobase-chat.json');};$('remote-consent').onchange=refresh;
-$('context-note').oninput=()=>{
-  $('remote-consent').checked=false;
-  if (reports) {
-    portraitContext=null;
-    renderPortraitContext();
-    message('run-status','线下背景已更新。重新确认授权后即可复核。');
-  }
-  refresh();
+$('profile-scope').onchange=()=>{
+  message('profile-scope-note',$('profile-scope').value==='full'?'分批读取全部可分析文字并跨日期归纳，时间与 API 费用随消息量增加。可取消后在本页继续。':'先覆盖不同时间段，最多选读 12 个批次。结果会显示实际覆盖量，适合先确认模型效果。');
 };
-
-const stageLabels={proposed:'提出邀约',agreed:'双方定下安排',occurred:'聊天提到已发生',
-  did_not_occur:'聊天提到未发生',unclear:'结果待确认'};
-function sourceLabel({id,side,date,serverId}) {
-  return [parsed.names[side],date,`第 ${id} 条`,serverId && `微信 ID ${serverId}`].filter(Boolean).join(' · ');
-}
-function dateScope(point) {
-  const dates=[...new Set([...point.evidence,...point.counter_evidence].map(e=>e.date.slice(0,10)).filter(Boolean))].sort();
-  return [point.scope==='cross_date'?'跨日期观察':'单次情境',dates.length>1?`${dates[0]} 至 ${dates.at(-1)}`:dates[0],
-    stageLabels[point.stage]].filter(Boolean).join(' · ');
-}
-function portraitEvidence(group,title,items) {
-  if (!items.length) return;
-  group.append(node('p',title));
-  for (const item of items) {
-    group.append(node('small',sourceLabel(item)),node('blockquote',item.quote));
-    if (item.reply) group.append(node('small',`引用回复 · ${sourceLabel(item.reply)}`),node('blockquote',item.reply.text));
-    else if (item.quote_preview) group.append(node('small','引用预览（未定位原消息）'),node('blockquote',item.quote_preview));
+$('context-note').oninput=()=>{if(structured)showReports();};
+function showReports(){
+  if(!structured)return;
+  reports=adaptReportsForGifts(structured);
+  renderStructuredReport(structured,{cards:$('report-cards'),shared:$('shared-profiles'),coverage:$('report-coverage'),userNote:$('context-note').value.trim()});
+  if(structured.engine==='demo'){
+    const demo=node('div','虚构演示 · 未调用模型 · 不代表上传聊天的结果');demo.className='demo-banner';$('report-coverage').prepend(demo);
   }
+  $('report-coverage').hidden=false;$('report-exports').hidden=false;$('to-gifts').hidden=false;
+  message('memory-note',structured.engine==='demo'?'演示数据仅用于体验':structured.memory_used?'本次使用 Honcho 辅助线索；全部结论仍需当前聊天证据支持。':'本次使用聊天原文生成画像。');
 }
-function renderPortraitContext() {
-  for (const side of [0,1]) {
-    const section=$(`portrait-context-${side}`);
-    if (!section) continue;
-    section.hidden=!portraitContext;
-    if (!portraitContext) continue;
-    const {sampledCount,profiles}=portraitContext;
-    section.replaceChildren(node('h4','情境解读'));
-    const caption=sampledCount?`本次选读 ${sampledCount} 条双方发言。`:'可供复核的双人文字不足。';
-    section.append(node('p',caption));
-    const points=profiles[side].insights;
-    if (sampledCount && !points.length) section.append(node('p','本次选读未找到足够证据支持具体的情境判断。'));
-    for (const point of points) {
-      const article=node('article');article.className='portrait-observation';
-      const meta=node('small',dateScope(point));meta.className='field-hint';
-      const evidence=node('details');evidence.append(node('summary','查看对话依据'));
-      portraitEvidence(evidence,'支持判断的发言',point.evidence);
-      portraitEvidence(evidence,'需要一起考虑的发言',point.counter_evidence);
-      if (point.recollection_quote) evidence.append(node('small','据你回忆'),node('blockquote',point.recollection_quote));
-      article.append(node('h5',point.topic),meta,node('p',point.interpretation),node('p',point.uncertainty),evidence);
-      section.append(article);
-    }
-  }
+function exportObject(){return {...structured,...($('context-note').value.trim()?{user_note:{text:$('context-note').value.trim(),source:'user',analyzed:false}}:{})};}
+$('export-profile-json').onclick=()=>{if(structured)download(new Blob([JSON.stringify(exportObject(),null,2)],{type:'application/json'}),'shili-person-profiles.json');};
+$('export-profile-md').onclick=()=>{
+  if(!structured)return;
+  const note=$('context-note').value.trim();
+  const content=structuredMarkdown(structured)+(note?'\n\n## 用户补充背景\n\n'+note+'\n\n此项由用户提供，未作为自动分析的聊天证据。':'');
+  download(new Blob([content],{type:'text/markdown;charset=utf-8'}),'shili-person-profiles.md');
+};
+async function generate(){
+  if($('generate').disabled)return;
+  try{readNames();}catch(e){error(e.message);return;}
+  controller=new AbortController();resetReports();error();refresh();$('run-progress').hidden=false;$('run-progress').removeAttribute('value');
+  try{
+    structured=await generateStructuredProfiles(parsed,{...settings,consent:$('remote-consent').checked,signal:controller.signal,scope:$('profile-scope').value,checkpoint:reportCheckpoint,memory,
+      onProgress:(text,detail)=>{message('run-status',text);const c=detail?.coverage;if(c&&c.total_batches){$('run-progress').max=c.total_batches;$('run-progress').value=c.batches||0;}}
+    });
+    showReports();$('reports-title').focus();
+    const c=structured.coverage;
+    message('run-status',c.complete&&c.processed>=c.eligible?'双方结构化画像已生成，已完成全部可分析文字。请展开原话核对，再选择送礼线索。':'已生成本次选读的阶段画像。可切换「完整分析」继续扩大覆盖范围。');
+  }catch(e){
+    if(e.partialReport){structured=e.partialReport;showReports();}
+    message('run-status',(controller.signal.aborted?'已取消。':'本轮尚未全部完成。')+(reportCheckpoint.length?'成功批次保留在本页，点击生成可继续。':'导入的聊天仍在本页，可以重试。'));
+    if(!controller.signal.aborted)error(e.message);
+  }finally{controller=null;$('run-progress').hidden=true;refresh();}
 }
-function portraitMarkdown(side) {
-  if (!portraitContext) return [];
-  const {sampledCount,profiles}=portraitContext;
-  const lines=['## 情境解读','',sampledCount?`本次选读 ${sampledCount} 条双方发言。`:'可供复核的双人文字不足。',''];
-  if (sampledCount && !profiles[side].insights.length) lines.push('本次选读未找到足够证据支持具体的情境判断。','');
-  const quote=text=>text.split('\n').map(line=>'> '+line);
-  for (const point of profiles[side].insights) {
-    lines.push(`### ${point.topic}`,dateScope(point),'',point.interpretation,'',point.uncertainty,'');
-    for (const [title,items] of [['支持判断的发言',point.evidence],['需要一起考虑的发言',point.counter_evidence]]) {
-      if (items.length) lines.push(`**${title}**`,'');
-      for (const item of items) {
-        lines.push(sourceLabel(item),...quote(item.quote),'');
-        if (item.reply) lines.push(`引用回复 · ${sourceLabel(item.reply)}`,...quote(item.reply.text),'');
-        else if (item.quote_preview) lines.push('引用预览（未定位原消息）',...quote(item.quote_preview),'');
-      }
-    }
-    if (point.recollection_quote) lines.push('据你回忆',...quote(point.recollection_quote),'');
-  }
-  return lines;
-}
-
-function showReports(){const cards=$('report-cards');cards.replaceChildren();for(const [side,r] of reports.entries()){
-  const card=node('article');card.className='panel desk-panel';card.append(node('h3',r.name),node('p',`${r.count} 条消息 · ${r.facts.length} 条可核对的线索`));
-  const md=[`# ${r.name}的报告`,'',`${r.count} 条消息；模型提取结果请对照原话核实。`,''];
-  if(!r.facts.length){card.append(node('p','没有找到足以归于本人且有原话支持的结论。'));md.push('未找到明确自述。');}
-  for(const f of r.facts){const d=node('details');d.append(node('summary',`查看原话 · 第 ${f.id} 条${f.date?' · '+f.date:''}`),node('blockquote',f.quote));card.append(node('h4',f.topic),node('p',f.fact),d);md.push(`## ${f.topic}`,f.fact,'',`原话 · 第 ${f.id} 条 ${f.date}`, ...f.quote.split('\n').map(s=>'> '+s),'');}
-  const context=node('section');context.id=`portrait-context-${side}`;context.className='portrait-context';context.hidden=true;
-  const save=node('button','下载这份报告 .md');save.className='button secondary small';save.onclick=()=>download(new Blob([[...md,...portraitMarkdown(side)].join('\n')],{type:'text/markdown;charset=utf-8'}),`chat-report-${side+1}.md`);card.append(context,save);cards.append(card);
-} $('to-gifts').hidden=false;}
-$('generate').onclick=async()=>{if($('generate').disabled)return;controller=new AbortController();resetReports();error();refresh();try{
-  const request={...settings,consent:$('remote-consent').checked,signal:controller.signal,onProgress:text=>message('run-status',text)};
-  reports=await generateReports(parsed,{...request,checkpoint:reportCheckpoint});showReports();$('reports-title').focus();
-  message('run-status','双方报告已生成。正在复核对话前后和后续进展…');
-  portraitContext=await reviewReportContext(parsed,reports,{...request,recollection:$('context-note').value});
-  renderPortraitContext();
-  message('run-status','双方报告已生成。可展开原话查看判断依据。');
-}catch(e){
-  if(reports){
-    message('run-status',controller.signal.aborted?'已取消情境复核。两份报告可继续查看。':'情境复核暂未完成。两份报告可继续查看，也可点「生成双方报告」重试复核。');
-  }else{
-    const saved=reportCheckpoint.length?'已完成的批次保留在本页，再点「生成双方报告」即可继续。':'可以直接再试，导入的记录仍在本页。';
-    message('run-status',(controller.signal.aborted?'已取消。':'生成暂未完成。')+saved);
-  }
-  if(!controller.signal.aborted)error(e.message);
-}finally{controller=null;refresh();}};
-$('cancel-run').onclick=()=>controller?.abort();$('clear-session').onclick=()=>{controller?.abort();location.reload();};
-$('to-gifts').onclick=()=>{if(!reports)return;giftCleanup?.();$('workbench').hidden=true;$('step-3').classList.remove('hidden');giftCleanup=setupGifts(reports,()=>{$('step-3').classList.add('hidden');$('workbench').hidden=false;$('to-gifts').focus();});$('gift-title').focus();};
+$('generate').onclick=generate;
+$('cancel-run').onclick=()=>controller?.abort();$('clear-session').onclick=()=>{controller?.abort();honchoUI?.cancel();location.reload();};
+$('to-gifts').onclick=()=>{
+  if(!reports)return;giftCleanup?.();$('workbench').hidden=true;$('step-3').classList.remove('hidden');
+  giftCleanup=setupGifts(reports,()=>{$('step-3').classList.add('hidden');$('workbench').hidden=false;$('to-gifts').focus();});$('gift-title').focus();
+};
+honchoUI=setupHoncho({getParsed:()=>parsed,isBlocked:()=>reading||checking||Boolean(controller),onBusy:value=>{honchoBusy=value;refresh();},
+  onMemory:value=>{if(memory!==value){memory=value;reportCheckpoint=[];}},
+  onUseMemory:value=>{memory=value;reportCheckpoint=[];if($('generate').disabled){message('run-status','Honcho 记忆已准备。请确认模型设置与发送片段授权，再生成画像。');$('model-title').scrollIntoView({behavior:'smooth'});}else generate();}
+});
 capabilities();

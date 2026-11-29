@@ -2,7 +2,9 @@
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
 import {hasModelResultShape} from './model-json-schemas.mjs';
 import {reportInput, reportProviderInput, reportProviderOutput} from './public/chat-reports.mjs';
-const APP_VERSION = '0.8.0';
+import {PROFILE_SYSTEM, profileInput, profileOutput} from './public/structured-profiles.mjs';
+import {handleHonchoRequest, HonchoError, validateHonchoBaseURL} from './honcho.mjs';
+const APP_VERSION = '0.9.0';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
@@ -136,8 +138,10 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
       const selectedProvider=env.WGI_MODEL_PROVIDER||'qwen';
       const configured=Boolean(env.WGI_FREE_CLOUD_ENABLED==='1'&&env.WGI_MODEL_API_KEY&&env.DB&&Object.hasOwn(PROVIDERS,selectedProvider));
       const cloud=configured&&user.signed_in;
+      const honchoHosts=new Set(['api.honcho.dev',...String(env.WGI_HONCHO_ALLOWED_HOSTS||'').split(',').map(v=>v.trim().toLowerCase()).filter(v=>/^[a-z0-9.-]+$/.test(v))]);
       if(request.method==='GET'&&path==='/api/config')return json({
         version:APP_VERSION,free:{mode:cloud?'cloud':'browser',cloud_configured:configured,name:cloud?(env.WGI_MODEL_NAME||PROVIDERS[selectedProvider].default_model):'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?5000:1800,max_batch_messages:cloud?24:8,max_batches:12,full_analysis:true,pipeline:'events-v2'},
+        honcho:{available:true,mode:'visitor-key',configured:false,base_url:'https://api.honcho.dev',allowed_hosts:[...honchoHosts],max_batch_messages:100},
         pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:5000,max_batch_messages:24,max_batches:12,full_analysis:true,pipeline:'events-v2'},
         user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,preview_page:100},
       });
@@ -152,8 +156,25 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           if(!verified)throw new AppError('激活码无效、已过期或不属于当前账号。',403);
           return json({entitled:true,expires_at:verified.exp},200,{'set-cookie':`wgi_pro=${data.token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${Math.floor(verified.exp-now()/1000)}`});
         }
+        if(path==='/api/honcho'){
+          if(data.consent!==true||data.honcho_consent!==true)throw new AppError('请先确认双方同意将聊天同步至所选 Honcho 服务。',403,'HONCHO_CONSENT_REQUIRED');
+          let honchoBase;
+          try{honchoBase=validateHonchoBaseURL(data.base_url);}catch(error){throw new AppError(error.message,400,'HONCHO_INVALID_INPUT');}
+          if(!honchoHosts.has(new URL(honchoBase).hostname))throw new AppError('该自托管 Honcho 域名尚未加入站点允许列表，请联系站点管理员配置。',403,'HONCHO_HOST_NOT_ALLOWED');
+          rateLimit(user.id||request.headers.get('cf-connecting-ip')||'anonymous');
+          if(active>=8)throw new AppError('当前任务较多，请稍后重试。',503);
+          const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),upstreamTimeoutMs);
+          const abort=()=>timeout.abort();request.signal.addEventListener('abort',abort,{once:true});if(request.signal.aborted)timeout.abort();
+          active++;
+          try{return json(await handleHonchoRequest(data,{fetchImpl,signal:timeout.signal}));}
+          catch(error){
+            if(error instanceof HonchoError)throw new AppError(error.message,error.status,error.code,error.retryable,'honcho');
+            if(timeout.signal.aborted)throw new AppError('Honcho 请求已取消或超时。请核对同步状态后继续。',502,'HONCHO_TIMEOUT',true,'honcho');
+            throw new AppError('Honcho 请求暂未完成，已保留本页进度。',502,'HONCHO_UNAVAILABLE',false,'honcho');
+          }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);active--;}
+        }
         const probe=path==='/api/models/check';
-        const report=/^\/api\/models\/report-(extract|audit|context)$/.exec(path)?.[1];
+        const report=/^\/api\/models\/report-(extract|audit|context|profile)$/.exec(path)?.[1];
         if(!report&&!probe&&path!=='/api/models/analyze-chunk'&&path!=='/api/models/synthesize')throw new AppError('接口不存在。',404);
         if(data.consent!==true||data.remote_consent!==true)throw new AppError('请先确认双方同意，并授权把选定片段发给模型供应商。',403);
         const synthesis=path.endsWith('/synthesize');
@@ -171,8 +192,8 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         if(typeof apiKey!=='string'||apiKey.length<6||apiKey.length>600||/[\r\n\x00-\x1f]/.test(apiKey))throw new AppError('请填写有效的 API Key。');
         if(typeof model!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model))throw new AppError('模型名称无效。');
         let reportItems;
-        if(report){try{reportItems=reportInput(report,data);}catch{throw new AppError('报告片段格式无效或过长。');}}
-        const messages=report?[{role:'system',content:REPORT_SYSTEM[report]},{role:'user',content:JSON.stringify(reportProviderInput(report,reportItems))}]:probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
+        if(report){try{reportItems=report==='profile'?profileInput(data):reportInput(report,data);}catch{throw new AppError('报告片段格式无效或过长。');}}
+        const messages=report?[{role:'system',content:report==='profile'?PROFILE_SYSTEM:REPORT_SYSTEM[report]},{role:'user',content:JSON.stringify(report==='profile'?reportItems:reportProviderInput(report,reportItems))}]:probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
         const ip=request.headers.get('cf-connecting-ip')||'anonymous';rateLimit(user.id||ip);
         if(active>=8)throw new AppError('当前分析任务较多，请稍后重试。',503);
         const timeout=new AbortController(),maxWaitMs=probe?Math.min(upstreamTimeoutMs,25_000):upstreamTimeoutMs,started=now(),timer=setTimeout(()=>timeout.abort(),maxWaitMs);
@@ -187,6 +208,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
             // 75-second request deadline before completing a single chunk.
             const options={model,messages,
               ...(provider.id==='deepseek'?{thinking:{type:'disabled'}}:report?{}:{temperature:0.1}),
+              ...(report==='profile'?{max_tokens:6000,response_format:{type:'json_object'}}:{}),
               ...(report?{}:{max_tokens:probe?96:synthesis?1800:data.task==='events'?1400:1600,
                 response_format:{type:'json_object'}})};
             // Workers reject redirect:"error" before sending the request.
@@ -217,9 +239,9 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           if(choice?.finish_reason!=='stop')throw new AppError('模型输出未正常结束，当前片段未计为成功；已保留其他片段，可以重试。',502,'MODEL_STREAM_INTERRUPTED',true,'generating');
           const parsed=parseModelJSON(choice?.message?.content);
           if(report){
-            try{return json(reportProviderOutput(report,parsed,reportItems));}
+            try{return json(report==='profile'?profileOutput(parsed,reportItems):reportProviderOutput(report,parsed,reportItems));}
             catch{
-              const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。'}[report];
+              const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。',profile:'模型未返回可校验的结构化画像。'}[report];
               throw new AppError(message,502,'MODEL_OUTPUT_INVALID',true,'validating');
             }
           }

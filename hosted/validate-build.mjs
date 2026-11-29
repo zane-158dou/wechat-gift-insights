@@ -20,7 +20,7 @@ assert.equal(config.limits.max_messages,60000);assert.equal(config.limits.max_zi
 assert.equal(config.free.mode,'browser');assert.equal(config.pro.payment_configured,false);
 assert.ok(assets['/index.html'].body.includes('v'+version));
 assert.match(assets['/index.html'].body,/src="\.\/workbench\.mjs\?v=/);
-const required=['/index.html','/workbench.mjs','/chat-import.mjs','/chat-reports.mjs','/report-gifts.mjs','/app.css','/core.mjs'];
+const required=['/index.html','/workbench.mjs','/chat-import.mjs','/chat-reports.mjs','/structured-profiles.mjs','/profile-view.mjs','/report-gifts.mjs','/app.css','/core.mjs'];
 for(const path of required){
   const result=await response(path+'?v='+release.asset_revision);
   assert.equal(result.status,200,path);assert.ok((await result.text()).length>0,path);
