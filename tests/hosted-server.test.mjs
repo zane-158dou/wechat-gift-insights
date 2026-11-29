@@ -14,10 +14,12 @@ test('public default requires no API key and exposes no endpoint or secret',asyn
   assert.equal(body.version, (await import('../hosted/package.json', {with:{type:'json'}})).default.version);assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
-test('default cloud fetch keeps the Worker global receiver',async t=>{
-  t.mock.method(globalThis,'fetch',async function(url){
+test('default cloud fetch uses a Workers-compatible request without following redirects',async t=>{
+  t.mock.method(globalThis,'fetch',async function(url, options){
     if(this!==globalThis)throw new TypeError('Illegal invocation');
+    if(options.redirect==='error')throw new TypeError('Unsupported redirect mode');
     assert.equal(url,PROVIDERS.deepseek.url);
+    assert.equal(options.redirect,'manual');
     return Response.json({choices:[{finish_reason:'stop',message:{content:'{"ok":true}'}}]});
   });
   const res=await createApp().fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
@@ -32,10 +34,28 @@ test('public cloud default cannot consume owner key anonymously',async()=>{
 test('custom model calls only official provider and replaces user system prompts',async()=>{
   let observed;const app=createApp({fetchImpl:async(url,init)=>{observed={url,init};return response();}});
   const res=await app.fetch(request('/api/models/analyze-chunk',payload));assert.equal(res.status,200);
-  assert.equal(observed.url,PROVIDERS.qwen.url);assert.equal(observed.init.redirect,'error');assert.equal(observed.init.headers.Authorization,'Bearer test-key-do-not-log');
+  assert.equal(observed.url,PROVIDERS.qwen.url);assert.equal(observed.init.redirect,'manual');assert.equal(observed.init.headers.Authorization,'Bearer test-key-do-not-log');
   assert.match(JSON.parse(observed.init.body).messages[0].content,/聊天证据提取器/);assert.equal(JSON.parse(observed.init.body).messages[0].content.includes('ignore this'),false);
   for(const kind of ['emotion','intent','style'])assert.ok(JSON.parse(observed.init.body).messages[0].content.includes(kind));
   const body=await res.json();assert.equal(body.observations[0].label,'咖啡');assert.deepEqual(body.usage,{total_tokens:30});assert.equal(JSON.stringify(body).includes('test-key'),false);
+});
+test('upstream redirects are rejected without forwarding the provider key',async()=>{
+  const destinations=[];
+  let cancelled=false;
+  const app=createApp({fetchImpl:async(url,options)=>{
+    destinations.push(url);
+    // Model the runtime: follow would retransmit the Authorization header.
+    if(options.redirect==='follow')destinations.push('https://redirect.example');
+    const body=new ReadableStream({cancel(){cancelled=true;}});
+    return new Response(body,{status:307,headers:{location:'https://redirect.example'}});
+  }});
+  const res=await app.fetch(request('/api/models/check',{...payload,provider:'deepseek',model:'deepseek-flash'}));
+  const result=await res.json();
+  assert.equal(res.status,502);
+  assert.equal(result.code,'MODEL_PROVIDER_REDIRECT');
+  assert.deepEqual(destinations,[PROVIDERS.deepseek.url]);
+  assert.equal(cancelled,true);
+  assert.doesNotMatch(JSON.stringify(result),/redirect\.example|test-key-do-not-log/);
 });
 test('provider allowlist, no arbitrary URL, consent and cross-origin checks',async()=>{
   let calls=0;const app=createApp({fetchImpl:async()=>{calls++;return response();}});

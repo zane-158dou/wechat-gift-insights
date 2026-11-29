@@ -1,12 +1,15 @@
 // Streaming JSON reader. A frame tracks grammar and location, not the subtree.
 const invalid = () => { throw new Error('JSON 格式错误或文件不完整。'); };
-const fields = new Set('role type typeName content text message senderWxid sender_id senderId sender from senderName alias isSelf created_at datetime timestamp createTime time'.split(' '));
+const fields = new Set('role type typeName content text message senderWxid sender_id senderId sender from senderName alias isSelf created_at datetime timestamp createTime time serverId sortSeq replyToServerId quotedContent'.split(' '));
+const quotedIdFields = ['replyToServerId','quotedServerId','replyServerId'];
+const replyFields = new Set(['replyText','quotedContent',...quotedIdFields]);
+const idFields = new Set(['serverId','sortSeq',...quotedIdFields]);
 const metadata = new Set(['username', 'type', 'displayName', 'blob_type']);
 
 function documentReader(meta, onRow) {
   const stack = [];
   let root = false, messages = false;
-  function token(kind, value) {
+  function token(kind, value, raw) {
     const f = stack.at(-1);
     if (f) {
       if (f.state === 'end') {
@@ -41,9 +44,15 @@ function documentReader(meta, onRow) {
     else if (f?.loc === 'messages') {
       if (kind !== '{') throw new Error('消息必须是 JSON 对象。');
       loc = 'row';
-    } else if (f?.loc === 'row' && fields.has(f.key)) f.data[f.key] = container ? {} : value;
-    else if (f?.loc === 'root' && metadata.has(f.key) && kind === 'string') meta[f.key] = value;
-    if (container) stack.push({loc, object:kind === '{', state:'first', data:loc === 'row' ? Object.create(null) : null});
+    } else if (f?.loc === 'row' && f.key === 'extra' && kind === '{') loc = 'reply';
+    else if ((f?.loc === 'row' && fields.has(f.key)) || (f?.loc === 'reply' && replyFields.has(f.key))) {
+      f.data[f.key] = container ? {} : idFields.has(f.key) && raw && /^-?\d+$/.test(raw) ? raw : value;
+    } else if (f?.loc === 'root' && metadata.has(f.key) && kind === 'string') meta[f.key] = value;
+    if (container) {
+      const data = loc === 'row' || loc === 'reply' ? Object.create(null) : null;
+      if (loc === 'reply') f.data.extra = data;
+      stack.push({loc, object:kind === '{', state:'first', data});
+    }
   }
   return {token, finish() {
     if (!root || stack.length) invalid();
@@ -58,7 +67,7 @@ function lexer(emit) {
   function finishAtom() {
     const raw = parts.join('');
     if (!/^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(raw)) invalid();
-    emit('scalar', JSON.parse(raw)); parts = []; mode = '';
+    emit('scalar', JSON.parse(raw), raw); parts = []; mode = '';
   }
   return {push(s) {
     let i = 0;
@@ -106,6 +115,26 @@ function dateOf(m) {
   return new Date(Number(d) * (d.length === 10 ? 1000 : 1) + 28800000).toISOString().slice(0,19) + '+08:00';
 }
 
+function messageText(m) {
+  const raw = 'content' in m ? m.content : 'text' in m ? m.text : m.message;
+  const nativeReply = String(m.type) === '244813135921' || m.typeName === 'type_244813135921';
+  const marker = typeof raw === 'string' ? /\r?\n↪[ \t]+/u.exec(raw) : null;
+  const extra = nativeReply ? m.extra || {} : {};
+  const replyToServerId = first(m,['replyToServerId']) || first(extra,quotedIdFields);
+  const quotedContent = first(m,['quotedContent']) || first(extra,['quotedContent']) ||
+    (marker ? raw.slice(marker.index+marker[0].length).trim() : '');
+  const separateBody = typeof extra.replyText === 'string' ? extra.replyText : marker ? raw.slice(0,marker.index) : undefined;
+  const text = separateBody ?? raw;
+  const textualType = nativeReply ? typeof separateBody === 'string' && !/^\s*<(?:\?xml|msg|appmsg)\b/i.test(separateBody) :
+    m.type == null || /^(1|text|chat|message)$/i.test(String(m.type));
+  return {
+    text, textualType,
+    ...(nativeReply && !textualType && {type:'244813135921'}),
+    ...(replyToServerId && {replyToServerId}),
+    ...(quotedContent && {quotedContent:quotedContent.slice(0,600)}),
+  };
+}
+
 /** Import a local File/Blob; onProgress receives bytes read and total bytes. */
 export async function importChat(file, {onProgress} = {}) {
   const meta = Object.create(null), rows = [], ids = new Set(), flags = new Set();
@@ -113,7 +142,7 @@ export async function importChat(file, {onProgress} = {}) {
   const parser = documentReader(meta, m => {
     const id = ++total;
     if (m.role === 'system' || String(m.type) === '10000' || m.typeName === 'system') return;
-    const text = 'content' in m ? m.content : 'text' in m ? m.text : m.message;
+    const {text,textualType,...reply} = messageText(m);
     if (text == null || (typeof text === 'string' && !text.trim())) return;
     if (typeof text !== 'string') throw new Error(`第 ${id} 条消息的正文需要是字符串。`);
     const sender = first(m, ['senderWxid','sender_id','senderId','sender','from','senderName']);
@@ -122,9 +151,11 @@ export async function importChat(file, {onProgress} = {}) {
     if (typeof m.isSelf === 'boolean') flags.add(m.isSelf);
     if (m.role === 'user' || m.role === 'assistant') roles++;
     else if (m.role != null) throw new Error('不支持的消息角色。');
-    const eligible = (m.type == null || /^(1|text|chat|message)$/i.test(String(m.type))) &&
+    const eligible = textualType &&
       !/^\s*[\[【](?:图片|表情|视频|语音|文件|动画表情)[^\]】]*[\]】]\s*$/u.test(text);
-    rows.push({id, text, date:dateOf(m), eligible, sender, role:m.role, self:m.isSelf, label:first(m,['alias','senderName','sender','from'])});
+    const serverId = first(m,['serverId']), sortSeq = first(m,['sortSeq']);
+    rows.push({id, text, date:dateOf(m), eligible, sender, role:m.role, self:m.isSelf, label:first(m,['alias','senderName','sender','from']),
+      ...reply, ...(serverId && {serverId}), ...(sortSeq && {sortSeq})});
   });
   const tokens = lexer(parser.token), decoder = new TextDecoder('utf-8', {fatal:true});
   for (let offset = 0; offset < file.size;) {
@@ -142,8 +173,8 @@ export async function importChat(file, {onProgress} = {}) {
   const parts = ['{"blob_type":"chat","blob_data":{"messages":['];
   let buffer = '';
   for (let i = 0; i < rows.length; i++) {
-    const {id,text,date,eligible,sender,role,self} = rows[i];
-    let {label} = rows[i], side;
+    const {id,text,date,eligible,sender,role,self,label:initialLabel,...messageMeta} = rows[i];
+    let label = initialLabel, side;
     if (roles) side = Number(role === 'assistant');
     else if (ids.has(meta.username) && sender) {
       side = Number(sender === meta.username);
@@ -159,8 +190,8 @@ export async function importChat(file, {onProgress} = {}) {
     }
     if (sender) mapped.set(sender, side);
     counts[side]++; if (label) labels[side].set(label, (labels[side].get(label) || 0) + 1);
-    rows[i] = {id,side,text,date,eligible};
-    const record = {role:side ? 'assistant' : 'user', content:text};
+    rows[i] = {id,side,text,date,eligible,...messageMeta};
+    const record = {role:side ? 'assistant' : 'user', content:text,...messageMeta};
     if (label) record.alias = label;
     if (date) record.created_at = date;
     buffer += (i ? ',' : '') + JSON.stringify(record);
