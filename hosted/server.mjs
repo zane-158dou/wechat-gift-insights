@@ -179,13 +179,19 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
               ...(provider.id==='deepseek'?{thinking:{type:'disabled'}}:{temperature:0.1}),
               max_tokens:probe?96:synthesis?1800:data.task==='events'?1400:1600,
               response_format:{type:'json_object'}};
-            response=await fetchImpl(provider.url,{method:'POST',redirect:'error',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify(options)});
+            // Workers reject redirect:"error" before sending the request.
+            // Read redirect responses without forwarding the key or messages.
+            response=await fetchImpl(provider.url,{method:'POST',redirect:'manual',signal:timeout.signal,headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},body:JSON.stringify(options)});
           }catch{
             if(request.signal.aborted)throw new AppError('分析已取消，已完成片段仍保留。',499,'MODEL_CANCELLED',false,'cancelled');
             if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务超过 ${Math.ceil(maxWaitMs/1000)} 秒没有返回完整结果。请先测试模型连接，缩短聊天片段或稍后重试；成功片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
             throw new AppError('站点无法连接模型服务，可能是网络、上游可用性或请求取消。请先使用“不发送聊天的连接测试”。已完成片段仍保留。',502,'MODEL_PROVIDER_CONNECT',true,'provider');
           }
           finally{apiKey=null;}
+          if(response.status>=300&&response.status<400){
+            await response.body?.cancel().catch(()=>{});
+            throw new AppError('模型接口返回了重定向，站点已停止转发。',502,'MODEL_PROVIDER_REDIRECT',false,'provider');
+          }
           if(!response.ok){await response.body?.cancel().catch(()=>{});throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
           let output;
           try{output=await boundedJSON(response,128*1024,timeout.signal);}
