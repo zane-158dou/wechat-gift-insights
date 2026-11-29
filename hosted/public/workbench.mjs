@@ -5,6 +5,7 @@ import {setupGifts} from './report-gifts.mjs';
 const $ = id => document.getElementById(id);
 const node = (tag,text) => { const e=document.createElement(tag); if(text!=null)e.textContent=text; return e; };
 let config=null, settings=null, parsed=null, reports=null, controller=null, reading=false, checking=false, giftCleanup;
+let reportCheckpoint=[];
 const message = (id,text) => { $(id).textContent=text; };
 function error(text=''){ message('error',text); $('error').classList.toggle('hidden',!text); }
 function refresh(){
@@ -19,7 +20,7 @@ function refresh(){
   $('cancel-run').hidden=!controller;
 }
 function resetReports(){reports=null;$('report-cards').replaceChildren();$('to-gifts').hidden=true;message('run-status','导入聊天、确认模型与授权后，即可生成两份独立报告。');}
-function invalidate(){settings=null;$('remote-consent').checked=false;message('config-state','设置尚未确认。');refresh();}
+function invalidate(){settings=null;reportCheckpoint=[];$('remote-consent').checked=false;message('config-state','设置尚未确认。');refresh();}
 function modeChanged(){invalidate();$('custom-fields').hidden=$('model-mode').value!=='custom';}
 async function capabilities(){
   invalidate();config=null;refresh();error();
@@ -44,7 +45,10 @@ for(const id of ['custom-model','custom-api-key'])$(id).oninput=invalidate;
 $('model-form').onsubmit=event=>{event.preventDefault();error();const mode=$('model-mode').value;
   const api_key=$('custom-api-key').value.trim(),model=$('custom-model').value.trim();
   if(mode==='custom'&&(!api_key||!model)){error('请填写模型名称和 API Key。');return;}
-  if(!mode)return;settings={mode,provider:$('custom-provider').value,model,api_key:mode==='custom'?api_key:''};
+  if(!mode)return;
+  const next={mode,provider:$('custom-provider').value,model,api_key:mode==='custom'?api_key:''};
+  if(!settings||Object.keys(next).some(k=>settings[k]!==next[k]))reportCheckpoint=[];
+  settings=next;
   message('config-state','已确认本次设置，调用模型时验证权限。');refresh();};
 $('check-model').onclick=async()=>{
   if($('check-model').disabled)return;
@@ -61,7 +65,7 @@ $('check-model').onclick=async()=>{
 };
 $('activate-pro').onclick=async()=>{try{const r=await fetch('/api/activate',{method:'POST',headers:{'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({token:$('activation-code').value})});const b=await r.json();if(!r.ok)throw Error(b.error);$('activation-code').value='';await capabilities();}catch(e){error(e.message);}};
 function download(blob,name){const a=node('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
-async function load(file){if(!file||reading||controller)return;reading=true;parsed=null;resetReports();error();$('remote-consent').checked=false;$('export-chat').hidden=true;$('participants').replaceChildren();message('file-heading',file.name);refresh();
+async function load(file){if(!file||reading||controller)return;reading=true;parsed=null;reportCheckpoint=[];resetReports();error();$('remote-consent').checked=false;$('export-chat').hidden=true;$('participants').replaceChildren();message('file-heading',file.name);refresh();
   try{parsed=await importChat(file,{onProgress:(done,total)=>message('file-detail',`本地读取 ${Math.round(100*done/total)}%`)});
     message('participants',parsed.names.map((n,i)=>`${n}：${parsed.counts[i]} 条`).join('　/　'));message('file-detail',`标准 JSON 已就绪 · 略过 ${parsed.omitted} 条系统或空记录`);$('export-chat').hidden=false;
   }catch(e){error(e.message);message('file-detail','未导入，请重新选择双人聊天 JSON。');}finally{reading=false;refresh();}}
@@ -77,8 +81,12 @@ function showReports(){const cards=$('report-cards');cards.replaceChildren();for
   const save=node('button','下载这份报告 .md');save.className='button secondary small';save.onclick=()=>download(new Blob([md.join('\n')],{type:'text/markdown;charset=utf-8'}),`chat-report-${side+1}.md`);card.append(save);cards.append(card);
 } $('to-gifts').hidden=false;message('run-status','已按发送方分别核对原话。引文存在不代表模型解释一定正确。');}
 $('generate').onclick=async()=>{if($('generate').disabled)return;controller=new AbortController();resetReports();error();refresh();try{
-  reports=await generateReports(parsed,{...settings,consent:$('remote-consent').checked,signal:controller.signal,onProgress:text=>message('run-status',text)});showReports();$('reports-title').focus();
-}catch(e){message('run-status',controller.signal.aborted?'已取消，导入的记录仍在本页。':'生成未完成，请检查模型或授权后重试。');if(!controller.signal.aborted)error(e.message);}finally{controller=null;refresh();}};
+  reports=await generateReports(parsed,{...settings,consent:$('remote-consent').checked,signal:controller.signal,checkpoint:reportCheckpoint,onProgress:text=>message('run-status',text)});showReports();$('reports-title').focus();
+}catch(e){
+  const saved=reportCheckpoint.length?'已完成的批次保留在本页，再点「生成双方报告」即可继续。':'可以直接再试，导入的记录仍在本页。';
+  message('run-status',(controller.signal.aborted?'已取消。':'生成暂未完成。')+saved);
+  if(!controller.signal.aborted)error(e.message);
+}finally{controller=null;refresh();}};
 $('cancel-run').onclick=()=>controller?.abort();$('clear-session').onclick=()=>{controller?.abort();location.reload();};
 $('to-gifts').onclick=()=>{if(!reports)return;giftCleanup?.();$('workbench').hidden=true;$('step-3').classList.remove('hidden');giftCleanup=setupGifts(reports,()=>{$('step-3').classList.add('hidden');$('workbench').hidden=false;$('to-gifts').focus();});$('gift-title').focus();};
 capabilities();
