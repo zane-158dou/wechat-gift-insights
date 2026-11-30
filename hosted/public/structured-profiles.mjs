@@ -175,6 +175,8 @@ export const PROFILE_AUDIT_SYSTEM = [
   '逐项审查 claims 是否被原话和对话上下文支持；必须为每个 claim_id 输出且仅输出一个 {"claim_id":"...","verdict":"supported / inferred / contradicted / insufficient","reason":"具体理由，最多240字"}。',
   'supported 表示主体、类别、肯否、时间、条件、对象属性、困扰均被证据支持且 basis/status 合理；inferred 表示只支持有范围的推测，必须降为 inferred/low/uncertain；contradicted 表示原文含否定、反问、玩笑、转述、他人主语、引用主体或后续纠正而结论写反；insufficient 表示原文不足以支持。',
   '逐字引用存在并不代表结论成立。例如“不是说我喜欢花”不能支持喜欢花；“姐姐想买相机”不能支持发言人想买相机；对方提问不能当本人承认；引用预览不属于该条作者的自述。阅读引用周围及相邻双方原话。',
+  '对每个 supported 或 inferred 的非 relationship 候选，必须先独立读 statement 和 rows，输出 statement_actor（结论文字描述的行为者）和 evidence_actor（原话实际表明谁做了这件事）。以 names 中的编号 0 或 1 表示，第三方、多人或无法确定填 null。不得直接复制候选 side。引用者不一定是行为人；“小李说小王想买书”中想买书的人是小王。',
+  '对 perception，actor 指发表观察或提问的人，另填 statement_target 和 evidence_target 为各自观察或提问的对象。根据问句和答句实际署名还原方向。询问某人是否有需求不能证明该人有需求。',
   '明确喜好、愿望、已有物品和禁忌须有归属人的自述。过去/假设/条件/玩笑不得升成当前事实。change 要同人同对象两个日期的明确前后证据。冲突未经本人澄清不能覆盖旧状态。',
   '性格与关系只能有范围推测，不做疾病、敏感身份、MBTI、依恋型或感情分数。perception 必须保持观察者与被观察者方向。缺少证据时优先 insufficient，不能替模型补理由。',
   'object 属性、pain_points 必须由所列原文支持，missing_info 只能是待确认问题。reason 不新增未提供的聊天事实，不生成商品或链接。'
@@ -203,12 +205,28 @@ export function profileAuditInput(data) {
   if(cost(input)>MAX_CHARS)throw new TypeError('语义复核上下文超过12000字符。');
   return input;
 }
-export function profileAuditOutput(output,rawInput) {
+export function profileAuditOutput(output,rawInput,{requireAttribution=false}={}) {
   const input=profileAuditInput(rawInput),ids=new Set(input.claims.map(c=>c.claim_id)),seen=new Set();
   if(!Array.isArray(output?.verdicts)||output.verdicts.length!==ids.size)throw error('语义复核未覆盖全部候选。');
   const verdicts=output.verdicts.map(v=>{
     if(!v || !ids.has(v.claim_id) || seen.has(v.claim_id) || !['supported','inferred','contradicted','insufficient'].includes(v.verdict) || !string(v.reason,400))throw error('语义复核返回无效或重复结论。');
-    seen.add(v.claim_id);return {claim_id:v.claim_id,verdict:v.verdict,reason:v.reason.trim()};
+    seen.add(v.claim_id);
+    const verdict={claim_id:v.claim_id,verdict:v.verdict,reason:v.reason.trim()};
+    const claim=input.claims.find(c=>c.claim_id===v.claim_id);
+    if(claim.category==='relationship'||!['supported','inferred'].includes(v.verdict))return verdict;
+    // Older checkpoints may be inspected, but the live pipeline rechecks accepted legacy verdicts.
+    if(!requireAttribution && !('statement_actor' in v) && !('evidence_actor' in v))return verdict;
+    const expected={statement_actor:claim.side,evidence_actor:claim.side};
+    if(claim.category==='perception'){
+      expected.statement_target=claim.subject_side;
+      expected.evidence_target=claim.subject_side;
+    }
+    for(const [role,side] of Object.entries(expected)){
+      if(v[role]===undefined)throw error('语义复核缺少人物归属字段。');
+      if(!isSide(v[role]))return {...verdict,verdict:'insufficient',reason:'原话或结论中的人物归属不明确。'};
+      if(v[role]!==side)return {...verdict,verdict:'contradicted',reason:'结论中的人物或观察方向与原话归属不一致。'};
+    }
+    return {...verdict,...expected};
   });
   return {verdicts};
 }
@@ -495,6 +513,8 @@ export async function generateStructuredProfiles(parsed, options={}) {
   source.orderedRows=rows;
   const allBatches=makeBatches(rows,names,memory),batches=stratified(allBatches,scope),selected=coverageOf(batches,source);
   const request=options.request||httpRequester(options),auditRequest=options.auditRequest||(options.request?null:httpRequester(options,true));
+  const requireAttribution=!options.auditRequest;
+  const validateAudit=(result,input)=>profileAuditOutput(result,input,{requireAttribution});
   const completed=[],completedOriginal=new Set(),claims=new Map(),totalChars=rows.reduce((n,r)=>n+r.text.length,0);
   const allDates=parsed.rows.map(r=>r.date).filter(v=>string(v,128)&&day(v)).sort((a,b)=>timestamp(a)-timestamp(b));
   const identity=await identityFor(parsed,options),settingsKey=await digest(JSON.stringify(identity));
@@ -511,7 +531,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
   usage.requests_by_phase={extract:0,audit:0,synthesis:0};usage.deduplicated_candidates=0;usage.reused_audit_candidates=0;
   // Only reuse exact candidate verdicts from this conversation/model identity. Incompatible or conflicting historical verdicts are re-audited.
   if(grouped)for(const saved of cache.values())if(saved.phase==='audit')try{
-    const input=profileAuditInput(saved.input),result=profileAuditOutput(saved.result,input);
+    const input=profileAuditInput(saved.input),result=validateAudit(saved.result,input);
     if(input.rows.some(r=>{const original=source.get(r.id);return !original||r.side!==original.side||r.date!==original.date||r.session!==original.session||r.reply_to!==original.reply_to||r.quote_preview!==original.quote_preview||!original.text.includes(r.text);}))continue;
     const verdicts=new Map(result.verdicts.map(v=>[v.claim_id,v]));
     for(const c of input.claims){const key=auditKey(c),v=verdicts.get(c.claim_id),old=auditMemo.get(key);if(!auditMemo.has(key))auditMemo.set(key,{verdict:v,saved});else if(!old||old.verdict.verdict!==v.verdict)auditMemo.set(key,null);}
@@ -545,7 +565,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
   }
   async function ask(input,index,fragmentIdentity='',audit=false) {
     const key=await digest(settingsKey+'\n'+JSON.stringify(input)+'\n'+fragmentIdentity),saved=cache.get(key);
-    const validate=audit?profileAuditOutput:profileOutput;
+    const validate=audit?validateAudit:profileOutput;
     if(saved) {
       try {const result=validate(saved.result,input);usage.cached_requests++;if(saved.origin==='imported')usage.imported_cache_hits++;return result;}catch {cache.delete(key);}
     }

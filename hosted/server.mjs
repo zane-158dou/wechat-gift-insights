@@ -286,7 +286,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           const parsed=parseModelJSON(choice?.message?.content);
           const usage=safeUsage(output.usage);
           if(report){
-            try{const result=report==='profile'?profileOutput(parsed,reportItems):report==='profile-audit'?profileAuditOutput(parsed,reportItems):reportProviderOutput(report,parsed,reportItems);return json({...result,usage,model,provider:provider.id,elapsed_ms:Math.max(0,now()-started)});}
+            try{const result=report==='profile'?profileOutput(parsed,reportItems):report==='profile-audit'?profileAuditOutput(parsed,reportItems,{requireAttribution:true}):reportProviderOutput(report,parsed,reportItems);return json({...result,usage,model,provider:provider.id,elapsed_ms:Math.max(0,now()-started)});}
             catch{
               const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。',profile:'模型未返回可校验的结构化画像。','profile-audit':'模型未完整复核候选结论，当前批次未计为完成。'}[report];
               throw new AppError(message,502,'MODEL_OUTPUT_INVALID',true,'validating');

@@ -189,3 +189,28 @@ test('relationship and personality limitations remain stable through server, aud
     assert.deepEqual(findings(report),original);assert.equal(report.coverage.complete,true);
   }
 });
+
+test('live audits check the named actor and evidence actor before accepting a personal finding',()=>{
+  const data=parsed([row(1,'我想要旅行水杯',0),row(2,'我已经有了',1)]);
+  const input=profileInput(data);
+  const claims=profileOutput({claims:[makeClaim(input.rows[0],{statement:'乙想要旅行水杯'})]},input).claims;
+  const audit=profileAuditInput({...input,claims});
+  const base={claim_id:claims[0].claim_id,verdict:'supported',reason:'虚构归属测试'};
+  const check=roles=>profileAuditOutput({verdicts:[{...base,...roles}]},audit,{requireAttribution:true}).verdicts[0];
+  assert.equal(check({statement_actor:1,evidence_actor:0}).verdict,'contradicted');
+  assert.equal(check({statement_actor:0,evidence_actor:1}).verdict,'contradicted');
+  assert.equal(check({statement_actor:0,evidence_actor:null}).verdict,'insufficient');
+  assert.throws(()=>check({}),/缺少人物归属/);
+});
+test('a perception needs the correct observer and target in both the wording and the evidence',()=>{
+  const input=profileInput(parsed([row(1,'你也打算报名吗？',0),row(2,'还没决定。',1)]));
+  const claims=profileOutput({claims:[makeClaim(input.rows[0],{
+    category:'perception',subject_side:1,statement:'甲询问乙是否打算报名',basis:'inferred'
+  })]},input).claims;
+  const audit=profileAuditInput({...input,claims});
+  const v={claim_id:claims[0].claim_id,verdict:'inferred',reason:'一次问答',statement_actor:0,evidence_actor:0,statement_target:1,evidence_target:1};
+  const check=value=>profileAuditOutput({verdicts:[value]},audit,{requireAttribution:true}).verdicts[0];
+  assert.deepEqual(check(check(v)),v);
+  assert.equal(check({...v,evidence_target:0}).verdict,'contradicted');
+  assert.equal(check({...v,statement_actor:1,statement_target:0}).verdict,'contradicted');
+});

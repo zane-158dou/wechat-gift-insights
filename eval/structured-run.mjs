@@ -18,7 +18,7 @@ export function contractProvider(getFixture,stages=[]){
     const payload=JSON.parse(init.body),system=payload.messages[0].content;
     if(![PROFILE_SYSTEM,PROFILE_AUDIT_SYSTEM].includes(system)){stages.push('check');return completion({ok:true});}
     const input=JSON.parse(payload.messages[1].content),fixture=getFixture();stages.push(input.phase);
-    if(input.phase==='audit')return completion({verdicts:input.claims.map(c=>({claim_id:c.claim_id,
+    if(input.phase==='audit')return completion({verdicts:input.claims.map(c=>({claim_id:c.claim_id,statement_actor:c.side,evidence_actor:c.side,statement_target:c.subject_side,evidence_target:c.subject_side,
       verdict:fixture.annotations.semantic_rejections.includes(c.statement)?'contradicted':'supported',
       reason:fixture.annotations.semantic_rejections.includes(c.statement)?'人工金标：此候选误读否定、转述、条件或玩笑。':'人工金标：主体、类别、时间状态和所引用的原文相符。'}))});
     if(input.phase==='synthesis')return completion({claims:[]});
