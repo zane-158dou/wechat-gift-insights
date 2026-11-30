@@ -12,12 +12,14 @@ const node = (tag,text) => { const e=document.createElement(tag); if(text!=null)
 let config=null, settings=null, parsed=null, reports=null, controller=null, reading=false, checking=false, giftCleanup;
 let reportCheckpoint=[], structured=null, memory='', honchoUI=null, honchoBusy=false;
 let importController=null,planGeneration=0,currentPlan=null,modelIdentity='',checkpointBusy=false,lastPartialRender=0;
+let modelAccessError='';
 const message = (id,text) => { $(id).textContent=text; };
 function error(text=''){ message('error',text); $('error').classList.toggle('hidden',!text); }
 function refresh(){
   const locked=reading||checking||Boolean(controller)||honchoBusy||checkpointBusy;
-  $('generate').disabled=locked||!parsed||!settings||!$('remote-consent').checked;
-  $('remote-consent').disabled=locked||!parsed||!settings;
+  const canUseModel=Boolean(parsed&&settings&&!modelAccessError);
+  $('generate').disabled=locked||!canUseModel||!$('remote-consent').checked;
+  $('remote-consent').disabled=locked||!canUseModel;
   $('context-note').disabled=locked||!parsed;
   for(const id of ['chat-file','pick-file','load-sample','view-demo','config-retry','custom-api-key','custom-model','custom-provider','activate-pro','person-name-0','person-name-1','profile-scope'])$(id).disabled=locked;
   $('model-mode').disabled=locked||!config||!$('model-mode').value;
@@ -32,7 +34,14 @@ function refresh(){
   $('to-gifts').disabled=Boolean(controller);
 }
 function resetReports(){reports=null;structured=null;$('report-cards').replaceChildren();$('shared-profiles').replaceChildren();$('report-coverage').hidden=true;$('report-exports').hidden=true;$('to-gifts').hidden=true;$('run-progress').hidden=true;message('run-status','导入聊天、确认模型与授权后，即可生成双方结构化画像。');}
-function invalidate(){settings=null;planGeneration++;currentPlan=null;message('analysis-quota','');$('remote-consent').checked=false;message('config-state','设置尚未确认。');refresh();}
+function invalidate(){settings=null;modelAccessError='';planGeneration++;currentPlan=null;message('analysis-quota','');$('remote-consent').checked=false;message('config-state','设置尚未确认。');refresh();}
+function rememberAccessFailure(failure){
+  if(settings?.mode==='custom'&&failure.code==='MODEL_AUTH'){
+    modelAccessError=failure.message;
+    $('remote-consent').checked=false;
+    message('config-state',modelAccessError);
+  }
+}
 function modeChanged(){invalidate();$('custom-fields').hidden=$('model-mode').value!=='custom';}
 async function capabilities(){
   invalidate();config=null;refresh();error();
@@ -63,7 +72,7 @@ $('model-form').onsubmit=event=>{event.preventDefault();error();const mode=$('mo
   if(modelIdentity&&modelIdentity!==identity)reportCheckpoint=[];
   modelIdentity=identity;
   settings=next;
-  message('config-state','已确认本次设置，调用模型时验证权限。');refresh();updatePlan();refreshCheckpoint();};
+  message('config-state',modelAccessError||'已确认本次设置，调用模型时验证权限。');refresh();updatePlan();refreshCheckpoint();};
 $('check-model').onclick=async()=>{
   if($('check-model').disabled)return;
   checking=true;refresh();error();message('config-state','正在用虚构消息测试连接…');
@@ -73,9 +82,10 @@ $('check-model').onclick=async()=>{
       headers:{'content-type':'application/json','x-wgi-request':'1'},
       body:JSON.stringify({tier:'pro',provider,model,api_key,consent:true,remote_consent:true})});
     const result=await r.json();
-    if(!r.ok||result.ok!==true)throw Error(result.error||'连接测试未通过。');
+    if(!r.ok||result.ok!==true)throw Object.assign(Error(result.error||'连接测试未通过。'),{code:result.code});
+    modelAccessError='';
     message('config-state',`连接测试通过 · ${result.model||model}${Number.isFinite(result.elapsed_ms)?` · ${(result.elapsed_ms/1000).toFixed(1)} 秒`:''}。`);
-  }catch(e){message('config-state','连接测试未通过。');error(e.message);}finally{checking=false;refresh();}
+  }catch(e){message('config-state',`连接测试未通过。${e.message}`);rememberAccessFailure(e);}finally{checking=false;refresh();}
 };
 $('activate-pro').onclick=async()=>{try{const r=await fetch('/api/activate',{method:'POST',headers:{'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({token:$('activation-code').value})});const b=await r.json();if(!r.ok)throw Error(b.error);$('activation-code').value='';await capabilities();}catch(e){error(e.message);}};
 function download(blob,name){const a=node('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
@@ -213,6 +223,7 @@ async function generate(){
     message('run-status',c.complete&&c.processed>=c.eligible?'双方结构化画像已生成，已完成全部可分析文字。请展开原话核对，再选择送礼线索。':c.report_state==='sampled'?'本次选读报告已完成，并非全文报告；可切换「完整分析」继续。':'本轮已结束，但证据或归纳存在限制，请查看报告状态及排除原因。');
   }catch(e){
     if(e.partialReport){structured=e.partialReport;showReports();}
+    rememberAccessFailure(e);
     message('run-status',(controller.signal.aborted?'已取消。':'本轮尚未全部完成。')+(reportCheckpoint.length?'成功步骤保留在本页，可下载进度或再次点击生成继续。':'导入的聊天仍在本页，可以重试。'));
     if(!controller.signal.aborted)error(e.message);
   }finally{controller=null;$('run-progress').hidden=true;refreshCheckpoint();}

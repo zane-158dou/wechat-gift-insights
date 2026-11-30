@@ -1,14 +1,15 @@
 /** Local-only validation: never calls an LLM, never emits chat text or names. */
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {basename} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {importChat} from '../hosted/public/chat-import.mjs';
 import {generateStructuredProfiles,profileInput} from '../hosted/public/structured-profiles.mjs';
 
 const input=process.argv[2];
-if(!input)throw new Error('Usage: node eval/validate-import-sample.mjs /absolute/path/to/private-chat.json');
+if(!input)throw new Error('Usage: node eval/validate-import-sample.mjs <chat-export-file>');
 const bytes=await readFile(input),start=performance.now();
-const parsed=await importChat(new Blob([bytes]));
+const parsed=await importChat(new File([bytes],basename(input)));
 const importMs=Math.round(performance.now()-start);
 const eligible=new Set(parsed.rows.filter(row=>row.eligible).map(row=>row.id));
 const runs=[];
@@ -39,8 +40,11 @@ for(const scope of ['balanced','full']){
     processed:seen.size,eligible:eligible.size,coverage_complete:report.coverage.complete,
     sessions:report.coverage.session_count,elapsed_ms:Math.round(performance.now()-started)});
 }
+const retainedNonText=parsed.rows.length-eligible.size;
 console.log(JSON.stringify({validation:'local processing with deterministic empty model fixture',semantic_analysis:false,
-  network_requests:0,source_bytes:bytes.length,source_messages:parsed.rows.length,participant_counts:parsed.counts,
-  eligible_messages:eligible.size,excluded_media:parsed.rows.length-eligible.size,
+  network_requests:0,source_bytes:bytes.length,source_messages:parsed.total,retained_messages:parsed.rows.length,
+  participant_counts:parsed.counts,eligible_messages:eligible.size,retained_non_text:retainedNonText,
+  omitted_messages:parsed.omitted,omitted_by_reason:parsed.omittedByReason,
+  excluded_media:parsed.omittedByReason.non_text+retainedNonText,
   source_ids_unique:new Set(parsed.rows.map(row=>row.id)).size===parsed.rows.length,
   start:parsed.rows[0]?.date,end:parsed.rows.at(-1)?.date,import_ms:importMs,runs},null,2));
