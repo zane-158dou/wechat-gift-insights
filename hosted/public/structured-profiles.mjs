@@ -22,6 +22,7 @@ const isSide = value => value === 0 || value === 1;
 const string = (value, max, empty = false) => typeof value === 'string' && value.length <= max && (empty || Boolean(value.trim()));
 const day = value => /^\d{4}-\d{2}-\d{2}/u.test(value || '') ? value.slice(0,10) : '';
 const error = (message, code = 'MODEL_OUTPUT_INVALID') => Object.assign(new Error(message), {code});
+const invalid = (rule,message) => Object.assign(error(message),{rule});
 const aborted = signal => { if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('已取消分析', 'AbortError'); };
 const truncate = (value, max) => String(value || '').slice(0,max);
 const compact = values => [...new Set(values.filter(Boolean))];
@@ -109,7 +110,7 @@ function evidenceRefs(value, ledger, maximum, allowWholeRows) {
 /** Validates attribution/provenance; a valid quotation does not prove the model's interpretation. */
 export function profileOutput(output, rawInput) {
   const input = profileInput(rawInput);
-  if (!output || !Array.isArray(output.claims) || output.claims.length>MAX_CLAIMS) throw error('模型未返回可核验的结构化人物画像。');
+  if (!output || !Array.isArray(output.claims) || output.claims.length>MAX_CLAIMS) throw invalid('claims_array','模型未返回可核验的结构化人物画像。');
   const ledger = new Map(input.rows.map(row=>[row.id,row])), claims = [], seen = new Set();
   let rejected = Number.isSafeInteger(output.rejected) && output.rejected>=0 && output.rejected<=MAX_CLAIMS ? output.rejected : 0;
   const rejection_counts={format:0,source:0,unknown:0};
@@ -225,9 +226,12 @@ export function profileAuditInput(data) {
 }
 export function profileAuditOutput(output,rawInput,{requireAttribution=false}={}) {
   const input=profileAuditInput(rawInput),ids=new Set(input.claims.map(c=>c.claim_id)),seen=new Set();
-  if(!Array.isArray(output?.verdicts)||output.verdicts.length!==ids.size)throw error('语义复核未覆盖全部候选。');
+  if(!Array.isArray(output?.verdicts)||output.verdicts.length!==ids.size)throw invalid('audit_count','语义复核未覆盖全部候选。');
   const verdicts=output.verdicts.map(v=>{
-    if(!v || !ids.has(v.claim_id) || seen.has(v.claim_id) || !['supported','inferred','contradicted','insufficient'].includes(v.verdict) || !string(v.reason,400))throw error('语义复核返回无效或重复结论。');
+    if(!ids.has(v?.claim_id))throw invalid('audit_unknown_id','语义复核返回了未知的候选编号。');
+    if(seen.has(v.claim_id))throw invalid('audit_duplicate_id','语义复核重复使用了候选编号。');
+    if(!['supported','inferred','contradicted','insufficient'].includes(v.verdict))throw invalid('audit_verdict','语义复核结论类型无效。');
+    if(!string(v.reason,400))throw invalid('audit_reason','语义复核理由缺失或过长。');
     seen.add(v.claim_id);
     const verdict={claim_id:v.claim_id,verdict:v.verdict,reason:v.reason.trim()};
     const claim=input.claims.find(c=>c.claim_id===v.claim_id);
@@ -240,7 +244,7 @@ export function profileAuditOutput(output,rawInput,{requireAttribution=false}={}
       expected.evidence_target=claim.subject_side;
     }
     for(const [role,side] of Object.entries(expected)){
-      if(v[role]===undefined)throw error('语义复核缺少人物归属字段。');
+      if(v[role]===undefined)throw invalid('missing_'+role,'语义复核缺少人物归属字段。');
       if(!isSide(v[role]))return {...verdict,verdict:'insufficient',reason:'原话或结论中的人物归属不明确。'};
       if(v[role]!==side)return {...verdict,verdict:'contradicted',reason:'结论中的人物或观察方向与原话归属不一致。'};
     }
@@ -369,7 +373,7 @@ function httpRequester(options,audit=false) {
       aborted(signal);throw error('画像请求未收到完整结果，已完成部分会保留。','MODEL_TRANSPORT');
     }
     if (!response.ok) throw Object.assign(error(result?.error || '画像模型请求失败。',result?.code || 'MODEL_REQUEST_FAILED'),
-      {status:response.status,retry_after_seconds:result?.retry_after_seconds,retryable:result?.retryable});
+      {status:response.status,rule:result?.rule,retry_after_seconds:result?.retry_after_seconds,retryable:result?.retryable});
     return result;
   };
 }
@@ -614,13 +618,15 @@ export async function generateStructuredProfiles(parsed, options={}) {
           // A valid response with no supported new synthesis does not invalidate the audited atomic facts.
           // Leave this page out of the checkpoint so a later run can retry just the unverified group.
           if(input.phase==='synthesis'){aborted(signal);return result;}
-          throw error('模型给出的结论均未通过原文或身份核验，当前片段需要重试。');
+          throw invalid(result.rejection_counts.source?'claim_evidence_or_actor':'claim_fields','模型给出的结论均未通过原文或身份核验，当前片段需要重试。');
         }
         aborted(signal);
         const entry={key,identity:settingsKey,phase:input.phase,fragment_identity:fragmentIdentity,input,result,usage:used,origin:'session'};
         cache.set(key,entry);const existing=checkpoint.findIndex(e=>e.key===key);if(existing>=0)checkpoint[existing]=entry;else checkpoint.push(entry);
         return result;
       } catch(e) {
+        e.profilePhase=input.phase;
+        if(e.code==='MODEL_OUTPUT_INVALID')options.onValidationFailure?.({phase:input.phase,rule:e.rule??'unclassified',attempt:attempt+1});
         usage.failed_requests++;if(!usageRecorded){usage.unknown_usage_requests++;usage.tokens_complete=false;}aborted(signal);
         if(e.retryable===false||terminal.has(e.code)||[401,403].includes(e.status)||splittable.has(e.code)||attempt===2||(!transient.has(e.code)&&![429,502,503,504].includes(e.status)))throw e;
         usage.retries++;

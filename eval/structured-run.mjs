@@ -45,7 +45,7 @@ export async function runStructuredEvaluation({mode='contract',provider='deepsee
     if(providerRequests>=maxProviderRequests)throw Object.assign(new Error('Evaluation request budget reached.'),{code:'EVAL_REQUEST_BUDGET',retryable:false});
     const response=await app.fetch(new Request(origin+endpoint,{method:'POST',signal,headers:{origin,'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({...input,...credentials})}),{});
     const body=await response.json();
-    if(!response.ok)throw Object.assign(new Error('Evaluation provider step failed.'),{code:safeCode(body.code),status:response.status,retryable:body.retryable===true,retry_after_seconds:body.retry_after_seconds});
+    if(!response.ok)throw Object.assign(new Error('Evaluation provider step failed.'),{code:safeCode(body.code),status:response.status,rule:body.rule,retryable:body.retryable===true,retry_after_seconds:body.retry_after_seconds});
     return body;
   };
   if(mode==='model'&&!apiKey){result.blocked={code:'EVAL_KEY_MISSING',phase:'preflight'};result.metrics=summarizeStructuredScores([]);return result;}
@@ -59,17 +59,19 @@ export async function runStructuredEvaluation({mode='contract',provider='deepsee
   const scores=[];
   for(const fixture of cases){
     activeFixture=fixture;
+    const validation_failures=[];
     const parsed={names:fixture.names,rows:fixture.rows,counts:[0,1].map(side=>fixture.rows.filter(r=>r.side===side).length),total:fixture.rows.length,omitted:0};
     try{
       const report=await generateStructuredProfiles(parsed,{mode:'custom',consent:true,scope:'full',concurrency:1,provider,model,api_key:credentials.api_key,
+        onValidationFailure:failure=>validation_failures.push(failure),
         request:(input,{signal}={})=>route('/api/models/report-profile',input,signal),
         auditRequest:(input,{signal}={})=>route('/api/models/report-profile-audit',input,signal)});
       const score=scoreStructuredCase(fixture,report);scores.push(score);
-      result.results.push({id:fixture.id,title:fixture.title,status:'completed',score,coverage:report.coverage,usage:report.usage});
+      result.results.push({id:fixture.id,title:fixture.title,status:'completed',validation_failures,score,coverage:report.coverage,usage:report.usage});
       result.cases_completed++;
     }catch(error){
       const code=safeCode(error.code);
-      result.results.push({id:fixture.id,title:fixture.title,status:'failed',error:{code},partial_coverage:error.partialReport?.coverage??null});
+      result.results.push({id:fixture.id,title:fixture.title,status:'failed',error:{code,phase:error.profilePhase,rule:error.rule},validation_failures,partial_coverage:error.partialReport?.coverage??null});
       if(terminal.has(code)||error.retryable===false){result.blocked={code,phase:'analysis'};break;}
     }
   }

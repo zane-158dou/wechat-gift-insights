@@ -31,7 +31,7 @@ const CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src
 const HEADERS = {'x-content-type-options':'nosniff','referrer-policy':'no-referrer','content-security-policy':CSP,'permissions-policy':'camera=(), microphone=(), geolocation=()'};
 const encoder = new TextEncoder();
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-class AppError extends Error {constructor(message,status=400,code='',retryable=false,phase=''){super(message);this.status=status;this.code=code;this.retryable=retryable;this.phase=phase;}}
+class AppError extends Error {constructor(message,status=400,code='',retryable=false,phase='',rule){super(message);this.status=status;this.code=code;this.retryable=retryable;this.phase=phase;this.rule=rule;}}
 const json = (value,status=200,headers={}) => new Response(JSON.stringify(value),{status,headers:{...HEADERS,'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 function identity(request){const id=request.headers.get('oai-authenticated-user-id');return id&&/^[\w:.@-]{1,200}$/.test(id)?{signed_in:true,id}:{signed_in:false};}
 function unbase64(value){const binary=atob(value.replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(binary,c=>c.charCodeAt(0));}
@@ -86,10 +86,10 @@ function modelData(payload,synthesis){
   return [{role:'system',content:synthesis?SYNTHESIZE:payload.task==='events'?EVENT_SYSTEM:EXTRACT},{role:'user',content:input}];
 }
 export function parseModelJSON(content){
-  if(typeof content!=='string'||content.length>60000)throw new AppError('模型返回内容不符合结构要求，请重试。',502,'MODEL_OUTPUT_INVALID',true,'validating');
+  if(typeof content!=='string'||content.length>60000)throw new AppError('模型返回内容不符合结构要求，请重试。',502,'MODEL_OUTPUT_INVALID',true,'validating','model_content');
   let raw=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
   try{const parsed=JSON.parse(raw);if(!object(parsed))throw 0;return parsed;}
-  catch{throw new AppError('模型没有返回有效的结构化结果；已保留其他片段，将尝试拆小。',502,'MODEL_OUTPUT_INVALID',true,'validating');}
+  catch{throw new AppError('模型没有返回有效的结构化结果；已保留其他片段，将尝试拆小。',502,'MODEL_OUTPUT_INVALID',true,'validating','model_json_object');}
 }
 function dailyLimit(value,fallback,maximum){
   if(value===undefined)return fallback;
@@ -277,7 +277,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
             await response.body?.cancel().catch(()=>{});
             if(request.signal.aborted)throw new AppError('分析已取消，已完成片段仍保留。',499,'MODEL_CANCELLED',false,'cancelled');
             if(timeout.signal.aborted&&!request.signal.aborted)throw new AppError(`模型服务在 ${Math.ceil(maxWaitMs/1000)} 秒内未返回完整 JSON。已完成片段仍保留。`,502,'MODEL_TASK_TIMEOUT',true,'provider');
-            throw new AppError('模型服务返回的数据不完整或格式无效，当前片段未计为成功。已完成片段仍保留，可以重试或拆小片段。',502,'MODEL_OUTPUT_INVALID',true,'validating');
+            throw new AppError('模型服务返回的数据不完整或格式无效，当前片段未计为成功。已完成片段仍保留，可以重试或拆小片段。',502,'MODEL_OUTPUT_INVALID',true,'validating','provider_envelope');
           }
           const choice=output.choices?.[0];
           if(choice?.finish_reason==='length')throw new AppError('模型输出未完整，当前片段未计为成功；已保留其他片段，将尝试拆小后重读。',502,'MODEL_OUTPUT_TRUNCATED',true,'generating');
@@ -287,9 +287,9 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           const usage=safeUsage(output.usage);
           if(report){
             try{const result=report==='profile'?profileOutput(parsed,reportItems):report==='profile-audit'?profileAuditOutput(parsed,reportItems,{requireAttribution:true}):reportProviderOutput(report,parsed,reportItems);return json({...result,usage,model,provider:provider.id,elapsed_ms:Math.max(0,now()-started)});}
-            catch{
+            catch(validation){
               const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。',profile:'模型未返回可校验的结构化画像。','profile-audit':'模型未完整复核候选结论，当前批次未计为完成。'}[report];
-              throw new AppError(message,502,'MODEL_OUTPUT_INVALID',true,'validating');
+              throw new AppError(message,502,'MODEL_OUTPUT_INVALID',true,'validating',validation.rule??'report_shape');
             }
           }
           if(probe){if(parsed.ok!==true)throw new AppError('模型连接成功，但没有返回预期的短 JSON，请检查模型是否支持 JSON 输出。',502,'MODEL_OUTPUT_INVALID',true,'validating');return json({ok:true,provider:provider.id,model,usage,elapsed_ms:Math.max(0,now()-started)});}
@@ -309,7 +309,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
       return new Response(request.method==='HEAD'?null:body,{headers:{...HEADERS,'content-type':asset.type,'cache-control':path.endsWith('.html')||path==='/'?'no-store':'no-cache'}});
     }catch(error){
       const known=error instanceof AppError,retryAfter=known&&Number.isFinite(error.retryAfterSeconds)?Math.max(1,Math.ceil(error.retryAfterSeconds)):null;
-      return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(known&&error.providerStatus?{provider_status:error.providerStatus}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});
+      return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(known&&error.rule?{rule:error.rule}:{}),...(known&&error.providerStatus?{provider_status:error.providerStatus}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});
     }
   }};
 }
