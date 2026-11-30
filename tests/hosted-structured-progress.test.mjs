@@ -47,3 +47,44 @@ test('semantic rejection is separate from malformed output',async()=>{
  assert.equal(r.coverage.rejected_claims,2);assert.deepEqual(r.coverage.rejection_counts,{format:1,source:0,semantic:1,capacity:0,unknown:0});
  assert.equal(r.coverage.rejected_by_audit,1);assert.equal(r.coverage.complete,false);
 });
+
+test('whole-message synthesis references are bounded to the supplied text, ID and speaker',()=>{
+ const sample=[rows[0],{...rows[1],text:'长'.repeat(241)}];
+ const short=claim(sample[0]);
+ const check=(phase,overrides)=>profileOutput({claims:[{...short,...overrides}]},{names:data.names,rows:sample,phase});
+ const valid=check('synthesis',{evidence:[1]});
+ assert.equal(valid.rejected,0);
+ assert.equal(valid.claims[0].evidence[0].quote,sample[0].text);
+ assert.equal(valid.claims[0].evidence[0].side,0);
+ for(const overrides of [{evidence:[3]},{evidence:[2],side:1},{evidence:[1],side:1},{evidence:[{id:1,quote:'不存在'}]},{evidence:[1],counter_evidence:[9]}]){
+   assert.equal(check('synthesis',overrides).rejection_counts.source,1);
+ }
+ assert.equal(check('extract',{evidence:[1]}).rejected,1);
+ assert.deepEqual(profileOutput(valid,{names:data.names,rows:sample,phase:'synthesis'}),valid);
+});
+
+test('an unverifiable synthesis page leaves other groups and atomic facts usable, and retries from checkpoint',async()=>{
+ const sample={...data,rows:rows.slice(0,400),counts:[200,200]};
+ const checkpoint=[];
+ let rejectOne=true;
+ const request=async input=>{
+   if(input.phase==='extract')return {claims:[0,1].map(side=>claim(input.rows.find(r=>r.side===side)))};
+   if(rejectOne){rejectOne=false;return {claims:[{...claim(input.rows[0]),evidence:[{id:99999,quote:'不存在'}]}]};}
+   return {claims:[]};
+ };
+ const partial=await generateStructuredProfiles(sample,{...cfg,request,checkpoint});
+ assert.ok(partial.profiles.every(p=>p.claims.length>0));
+ assert.equal(partial.coverage.synthesis_status,'partial');
+ assert.equal(partial.coverage.synthesis_unverified_groups,1);
+ assert.ok(partial.coverage.synthesis_completed_groups>0);
+ assert.equal(partial.coverage.rejection_counts.source,1);
+ assert.match(synthesisLine(partial.coverage),/1 个归纳分组/);
+ const saved=await exportProfileCheckpoint(sample,cfg,checkpoint);
+ const restored=await importProfileCheckpoint(saved,sample,cfg);
+ const final=await generateStructuredProfiles(sample,{...cfg,checkpoint:restored,request:async input=>{
+   assert.equal(input.phase,'synthesis');return {claims:[]};
+ }});
+ assert.equal(final.coverage.complete,true);
+ assert.equal(final.coverage.synthesis_unverified_groups,0);
+ assert.equal(final.usage.requests,1);
+});

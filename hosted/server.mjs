@@ -4,7 +4,7 @@ import {hasModelResultShape} from './model-json-schemas.mjs';
 import {reportInput, reportProviderInput, reportProviderOutput} from './public/chat-reports.mjs';
 import {PROFILE_SYSTEM, profileInput, profileOutput, PROFILE_AUDIT_SYSTEM, profileAuditInput, profileAuditOutput} from './public/structured-profiles.mjs';
 import {handleHonchoRequest, HonchoError, validateHonchoBaseURL} from './honcho.mjs';
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
