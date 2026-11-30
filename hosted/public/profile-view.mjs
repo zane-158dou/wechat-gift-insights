@@ -8,7 +8,7 @@ const node = (tag, text, className) => {
 export const categoryLabels = Object.freeze({like:'兴趣与喜好',want:'愿望与计划',owns:'已有物品',avoid:'禁忌与边界',gift_style:'送礼方式',personality:'性格倾向',behavior:'行为与沟通',value:'看重的事情',change:'随时间的变化',perception:'对彼此的观察',relationship:'双方关系观察'});
 const basisLabels = {explicit:'本人明确表达',inferred:'基于对话推断'};
 const confidenceLabels = {high:'较充分',medium:'有限',low:'较弱'};
-const statusLabels = {current:'当前线索',historical:'过往状态',uncertain:'待确认'};
+const statusLabels = {current:'当前线索',historical:'过往状态',uncertain:'待确认',conflicted:'存在冲突'};
 
 function sourceName(report, side) { return report.profiles?.find(p=>p.side===side)?.name || `发送方 ${side===0?'A':'B'}`; }
 function evidenceBlock(report, claims, title) {
@@ -32,6 +32,16 @@ function finding(report, claim) {
   if(claim.status!=='current')tags.append(node('span',statusLabels[claim.status]||'待确认','tag neutral'));
   tags.append(node('span',`证据强度：${confidenceLabels[claim.confidence]||'待核对'}`,'profile-strength'));
   article.append(tags,node('p',claim.statement));
+  const object=claim.object, details=[];
+  if(object?.name)details.push(['相关物品或活动',object.name]);
+  for(const attr of list(object?.attributes))details.push([attr.name,attr.value]);
+  if(list(claim.pain_points).length)details.push(['明确需求或不便',claim.pain_points.join('；')]);
+  if(list(claim.missing_info).length)details.push(['仍需确认',claim.missing_info.join('；')]);
+  if(details.length){
+    const facts=node('dl',null,'profile-change');
+    for(const [label,value]of details)facts.append(node('dt',label),node('dd',value));
+    article.append(facts);
+  }
   if(claim.category==='change'&&(claim.previous||claim.current)){
     const timeline=node('dl',null,'profile-change');
     if(claim.previous)timeline.append(node('dt','过去'),node('dd',claim.previous));
@@ -39,6 +49,7 @@ function finding(report, claim) {
     article.append(timeline);
   }
   if(claim.uncertainty)article.append(node('p',claim.uncertainty,'profile-uncertainty'));
+  if(claim.semantic_audit?.reason)article.append(node('p',`模型语义复核：${claim.semantic_audit.reason}`,'field-hint'));
   const evidence=list(claim.evidence), counter=list(claim.counter_evidence);
   if(evidence.length||counter.length){
     const details=node('details',null,'profile-evidence');
@@ -65,17 +76,29 @@ function section(report, category, claims, empty) {
 }
 export function renderStructuredReport(report, {cards,shared,coverage,userNote=''}={}) {
   cards.replaceChildren();shared.replaceChildren();coverage.replaceChildren();
-  const c=report.coverage||{}, total=Number(c.total)||0, processed=Number(c.processed)||0, eligible=Number(c.eligible)||0;
+  const c=report.coverage||{}, total=Number(c.total)||0, processed=Number(c.processed_complete_messages??c.processed)||0, eligible=Number(c.eligible)||0;
   const complete=c.complete===true&&processed>=eligible;
   const line=node('div',null,'coverage-title');
   line.append(node('strong',complete?'全文分析已完成':c.scope==='balanced'?'按时间抽样的阶段画像':'部分分析结果'),node('span',`${processed.toLocaleString('zh-CN')} / ${eligible.toLocaleString('zh-CN')} 条可分析文字`));
   const bar=node('progress');bar.max=Math.max(1,eligible);bar.value=processed;bar.setAttribute('aria-label','已分析文字消息比例');
   coverage.append(line,bar,node('p',`原始消息 ${total.toLocaleString('zh-CN')} 条 · ${c.batches||0} / ${c.total_batches||0} 个所选批次完成${c.date_start?` · ${c.date_start.slice(0,10)} 至 ${(c.date_end||c.date_start).slice(0,10)}`:''}`,'field-hint'));
   if(!complete)coverage.append(node('p','下列判断仅适用于已读片段；未读聊天可能包含更近的变化、反例或禁忌。','coverage-warning'));
-  if(c.rejected_claims)coverage.append(node('p',`${c.rejected_claims} 条模型输出未通过来源或格式核验，已排除${c.quality_status==='validation_failed'?'；本轮没有可用的已核验结论':''}。`,'coverage-warning'));
+  if(c.rejected_claims)coverage.append(node('p',`${c.rejected_claims} 条模型输出未通过格式、来源或语义复核，已排除${c.quality_status==='validation_failed'?'；本轮没有可用的已核验结论':''}。`,'coverage-warning'));
   const synthesis={complete:'跨日期归纳已完成',partial:'跨日期归纳部分完成',pending:'跨日期归纳尚未完成',no_evidence:'不足以进行跨日期归纳',skipped:'跨日期归纳未执行',demo:'演示中预设的跨日期观察'};
   if(c.synthesis_status)coverage.append(node('p',`${synthesis[c.synthesis_status]||'跨日期归纳：'+c.synthesis_status}${c.synthesis_source_count?` · 复核 ${c.synthesis_source_count} 条来源消息`:''}${c.synthesis_omitted_evidence?` · 另有 ${c.synthesis_omitted_evidence} 条来源未进入归纳`:''}`,'field-hint'));
-  coverage.append(node('p','原话与消息来源已由程序核对；事实归属、语气及解释仍需你复核。证据强度不是心理测量分数。','field-hint'));
+  if(c.synthesis_claims_total!=null)coverage.append(node('p',`跨日期归纳已考虑 ${Number(c.synthesis_claims_considered||0).toLocaleString('zh-CN')} / ${Number(c.synthesis_claims_total||0).toLocaleString('zh-CN')} 条已接受结论${c.synthesis_groups?` · ${c.synthesis_completed_groups??c.completed_groups??0} / ${c.synthesis_groups} 个分组`:''}。`,'field-hint'));
+  if(c.audit_status){
+    const audit={complete:'已完成',partial:'部分完成',not_run:'尚未执行'};
+    coverage.append(node('p',`模型语义复核：${audit[c.audit_status]||c.audit_status}${c.audited_claims!=null?` · 核对 ${c.audited_claims} 条结论`:''}${c.rejected_by_audit?` · 排除 ${c.rejected_by_audit} 条未获支持的解释`:''}。`,'field-hint'));
+  }
+  if(report.usage?.requests||report.usage?.cached_requests){
+    const u=report.usage;
+    coverage.append(node('p',`本轮供应商已返回的用量：模型请求 ${u.requests} 次 · 输入 ${Number(u.input_tokens||0).toLocaleString('zh-CN')} tokens · 输出 ${Number(u.output_tokens||0).toLocaleString('zh-CN')} tokens${u.cached_requests?` · 复用 ${u.cached_requests} 个已完成结果`:''}${u.split_batches?` · 自动拆分 ${u.split_batches} 次`:''}。`,'field-hint'));
+    if(u.unknown_usage_requests)coverage.append(node('p',`${u.unknown_usage_requests} 次请求缺少完整用量，费用以供应商账单为准。`,'field-hint'));
+    else if(u.note)coverage.append(node('p',u.note,'field-hint'));
+  }
+  if(report.checkpoint_restored)coverage.append(node('p','部分结果来自导入的分析进度；已重新核对当前聊天来源，未重新调用模型复核这些步骤。','coverage-warning'));
+  coverage.append(node('p','原话与消息来源已由程序核对；模型语义复核也可能出错，事实归属、语气及解释仍需你复核。证据强度不是心理测量分数。','field-hint'));
   for(const profile of list(report.profiles)){
     const card=node('article',null,'panel desk-panel structured-profile');
     const title=node('div',null,'profile-person');title.append(node('span',profile.side===0?'A':'B','profile-avatar'));

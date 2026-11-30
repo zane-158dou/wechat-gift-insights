@@ -2,9 +2,9 @@
 import {OBSERVATION_SYSTEM, SYNTHESIS_SYSTEM, EVENT_SYSTEM} from './core.mjs';
 import {hasModelResultShape} from './model-json-schemas.mjs';
 import {reportInput, reportProviderInput, reportProviderOutput} from './public/chat-reports.mjs';
-import {PROFILE_SYSTEM, profileInput, profileOutput} from './public/structured-profiles.mjs';
+import {PROFILE_SYSTEM, profileInput, profileOutput, PROFILE_AUDIT_SYSTEM, profileAuditInput, profileAuditOutput} from './public/structured-profiles.mjs';
 import {handleHonchoRequest, HonchoError, validateHonchoBaseURL} from './honcho.mjs';
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '1.0.0';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
@@ -115,8 +115,42 @@ async function reserveTeamRequest(env,userId,stamp,crypt){
     const result=await env.DB.batch(statements);
     if(!result[1]?.success||!Array.isArray(result[1].results))throw new Error('Unavailable quota database');
     rows=result[1].results;
-  }catch{throw new AppError('站点云模型的额度暂时无法核验。可选择设备端或自带密钥。',503,'MODEL_QUOTA_UNAVAILABLE',false,'quota');}
-  if(!rows.length)throw new AppError('今天的站点云模型额度已用完。额度在北京时间每日 08:00 重置，可先使用设备端模型或自带密钥。',429,'MODEL_TEAM_DAILY_QUOTA',false,'quota');
+  }catch{throw new AppError('站点云模型的额度暂时无法核验。可选择自带密钥。',503,'MODEL_QUOTA_UNAVAILABLE',false,'quota');}
+  if(!rows.length)throw new AppError('今天的站点云模型额度已用完。额度在北京时间每日 08:00 重置，可导出进度或使用自带密钥。',429,'MODEL_TEAM_DAILY_QUOTA',false,'quota');
+}
+
+async function readTeamQuota(env,userId,stamp,crypt){
+  const day=new Date(stamp).toISOString().slice(0,10);
+  const user_limit=dailyLimit(env.WGI_TEAM_USER_DAILY_LIMIT,24,10000),site_limit=dailyLimit(env.WGI_TEAM_SITE_DAILY_LIMIT,200,100000);
+  const digest=await crypt.subtle.digest('SHA-256',encoder.encode(JSON.stringify(['wgi-team',day,userId])));
+  const account=base64(new Uint8Array(digest));
+  try{
+    const result=await env.DB.batch([env.DB.prepare('SELECT COALESCE(SUM(requests),0) AS site_used, COALESCE(SUM(CASE WHEN account=? THEN requests ELSE 0 END),0) AS user_used FROM team_usage WHERE day=?').bind(account,day)]);
+    if(!result[0]?.success||!result[0].results?.length)throw Error();
+    const {user_used,site_used}=result[0].results[0];
+    if(![user_used,site_used].every(n=>Number.isSafeInteger(n)&&n>=0))throw Error();
+    return {kind:'site_daily',user_limit,site_limit,user_used,site_used,remaining_requests:Math.max(0,Math.min(user_limit-user_used,site_limit-site_used)),resets_at:new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString(),reservation:false};
+  }catch{throw new AppError('暂时无法查询站点剩余额度。未发送聊天、未扣减站点次数。',503,'MODEL_QUOTA_UNAVAILABLE',false,'quota');}
+}
+
+function safeUsage(value){
+  return Object.fromEntries(Object.entries(value||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens','prompt_cache_hit_tokens','prompt_cache_miss_tokens'].includes(k)&&Number.isSafeInteger(v)&&v>=0));
+}
+
+async function upstreamFailure(response,signal){
+  let detail={};
+  try{detail=await boundedJSON(response,8192,signal);}catch{await response.body?.cancel().catch(()=>{});}
+  // Inspect only to classify. Never echo provider messages, headers or credentials.
+  const hint=String(detail?.error?.code||'')+' '+String(detail?.error?.type||'')+' '+String(detail?.error?.message||'');
+  if([401,403].includes(response.status))return new AppError('模型供应商拒绝了密钥或该模型权限。请核对服务商与密钥。',502,'MODEL_AUTH',false,'provider');
+  if(response.status===402||/insufficient[_ ](?:quota|balance)|balance[_ ](?:not[_ ]enough|insufficient)|credit[_ ]balance/i.test(hint))return new AppError('模型账户余额或额度不足。成功片段已保留，充值后可以继续。',429,'MODEL_QUOTA',false,'quota');
+  if(response.status===429){
+    const raw=response.headers.get('retry-after'),seconds=raw&&/^\d+$/.test(raw)?Number(raw):raw?Math.ceil((Date.parse(raw)-Date.now())/1000):5;
+    return Object.assign(new AppError('模型供应商暂时限流，等待后重试。成功片段已保留。',429,'MODEL_RATE_LIMIT',true,'waiting'),{retryAfterSeconds:Math.min(60,Math.max(1,Number.isFinite(seconds)?seconds:5))});
+  }
+  if(response.status===413||[400,422].includes(response.status)&&/context[_ ](?:length|window)|maximum context|too many tokens|input.{0,30}too long/i.test(hint))return new AppError('当前片段超过模型输入限制，将尝试拆小。',413,'MODEL_INPUT_TOO_LARGE',true,'input');
+  if([400,404,422].includes(response.status))return new AppError('模型名称或请求参数不受该供应商支持，请检查模型设置。',502,'MODEL_CONFIG',false,'provider');
+  return new AppError('模型供应商暂未完成请求，成功片段已保留。',502,'MODEL_PROVIDER_ERROR',response.status>=500||response.status===408,'provider');
 }
 // Worker runtime methods require the global receiver; avoid a detached fetch.
 export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...args),now=Date.now,crypt=globalThis.crypto,upstreamTimeoutMs=75000}={}){
@@ -140,12 +174,17 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
       const cloud=configured&&user.signed_in;
       const honchoHosts=new Set(['api.honcho.dev',...String(env.WGI_HONCHO_ALLOWED_HOSTS||'').split(',').map(v=>v.trim().toLowerCase()).filter(v=>/^[a-z0-9.-]+$/.test(v))]);
       if(request.method==='GET'&&path==='/api/config')return json({
-        version:APP_VERSION,free:{mode:cloud?'cloud':'browser',cloud_configured:configured,name:cloud?(env.WGI_MODEL_NAME||PROVIDERS[selectedProvider].default_model):'Qwen2.5 · 浏览器免费模型',available:true,requires_webgpu:!cloud,max_batch_chars:cloud?5000:1800,max_batch_messages:cloud?24:8,max_batches:12,full_analysis:true,pipeline:'events-v2'},
+        version:APP_VERSION,free:{mode:cloud?'cloud':'unavailable',cloud_configured:configured,name:cloud?(env.WGI_MODEL_NAME||PROVIDERS[selectedProvider].default_model):'站点云模型未启用或尚未登录',available:cloud,requires_webgpu:false,max_batch_chars:12000,max_batch_messages:100,max_batches:12,full_analysis:true,pipeline:'profiles-v2',daily_user_limit:dailyLimit(env.WGI_TEAM_USER_DAILY_LIMIT,24,10000)},
         honcho:{available:true,mode:'visitor-key',configured:false,base_url:'https://api.honcho.dev',allowed_hosts:[...honchoHosts],max_batch_messages:100},
-        pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:5000,max_batch_messages:24,max_batches:12,full_analysis:true,pipeline:'events-v2'},
+        pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:12000,max_batch_messages:100,max_batches:12,full_analysis:true,pipeline:'profiles-v2'},
+        analysis:{semantic_audit:true,concurrency:2,checkpoint:'download',browser_model:false,usage:'provider_reported_tokens',source_coverage:'characters_and_messages'},
         user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,preview_page:100},
       });
       if(request.method==='GET'&&path==='/api/health')return json({status:'ok',version:APP_VERSION});
+      if(request.method==='GET'&&path==='/api/quota'){
+        if(!cloud)return json({kind:'byok',remaining_requests:null,reservation:false,balance_known:false});
+        return json(await readTeamQuota(env,user.id,now(),crypt));
+      }
       if(path.startsWith('/api/')){
         if(request.method!=='POST')throw new AppError('接口不存在。',404);
         sameOrigin(request);const data=await boundedJSON(request);
@@ -174,7 +213,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);active--;}
         }
         const probe=path==='/api/models/check';
-        const report=/^\/api\/models\/report-(extract|audit|context|profile)$/.exec(path)?.[1];
+        const report=/^\/api\/models\/report-(extract|audit|context|profile|profile-audit)$/.exec(path)?.[1];
         if(!report&&!probe&&path!=='/api/models/analyze-chunk'&&path!=='/api/models/synthesize')throw new AppError('接口不存在。',404);
         if(data.consent!==true||data.remote_consent!==true)throw new AppError('请先确认双方同意，并授权把选定片段发给模型供应商。',403);
         const synthesis=path.endsWith('/synthesize');
@@ -182,7 +221,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         if(probe&&tier!=='pro')throw new AppError('只支持测试自定义模型连接。',400);
         let provider,apiKey,model;
         if(tier==='free'){
-          if(!cloud)throw new AppError('站点云模型需要完成配置并登录。可在画像页选择设备端模型。',409);
+          if(!cloud)throw new AppError('站点云模型需要完成配置并登录。也可以使用自己的 API 密钥。',409);
           const selected=env.WGI_MODEL_PROVIDER||'qwen';provider=Object.hasOwn(PROVIDERS,selected)?PROVIDERS[selected]:null;apiKey=env.WGI_MODEL_API_KEY;model=env.WGI_MODEL_NAME||provider?.default_model;
         }else{
           if(proMode!=='trial'&&!license)throw new AppError('高级版尚未授权，请先激活。',403);
@@ -192,8 +231,8 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         if(typeof apiKey!=='string'||apiKey.length<6||apiKey.length>600||/[\r\n\x00-\x1f]/.test(apiKey))throw new AppError('请填写有效的 API Key。');
         if(typeof model!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model))throw new AppError('模型名称无效。');
         let reportItems;
-        if(report){try{reportItems=report==='profile'?profileInput(data):reportInput(report,data);}catch{throw new AppError('报告片段格式无效或过长。');}}
-        const messages=report?[{role:'system',content:report==='profile'?PROFILE_SYSTEM:REPORT_SYSTEM[report]},{role:'user',content:JSON.stringify(report==='profile'?reportItems:reportProviderInput(report,reportItems))}]:probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
+        if(report){try{reportItems=report==='profile'?profileInput(data):report==='profile-audit'?profileAuditInput(data):reportInput(report,data);}catch{throw new AppError('报告片段格式无效或过长。',400,'MODEL_INPUT_INVALID',false,'input');}}
+        const messages=report?[{role:'system',content:report==='profile'?PROFILE_SYSTEM:report==='profile-audit'?PROFILE_AUDIT_SYSTEM:REPORT_SYSTEM[report]},{role:'user',content:JSON.stringify(['profile','profile-audit'].includes(report)?reportItems:reportProviderInput(report,reportItems))}]:probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
         const ip=request.headers.get('cf-connecting-ip')||'anonymous';rateLimit(user.id||ip);
         if(active>=8)throw new AppError('当前分析任务较多，请稍后重试。',503);
         const timeout=new AbortController(),maxWaitMs=probe?Math.min(upstreamTimeoutMs,25_000):upstreamTimeoutMs,started=now(),timer=setTimeout(()=>timeout.abort(),maxWaitMs);
@@ -208,7 +247,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
             // 75-second request deadline before completing a single chunk.
             const options={model,messages,
               ...(provider.id==='deepseek'?{thinking:{type:'disabled'}}:report?{}:{temperature:0.1}),
-              ...(report==='profile'?{max_tokens:6000,response_format:{type:'json_object'}}:{}),
+              ...(report?{max_tokens:report==='profile'?6000:report==='profile-audit'?3000:4000,response_format:{type:'json_object'}}:{}),
               ...(report?{}:{max_tokens:probe?96:synthesis?1800:data.task==='events'?1400:1600,
                 response_format:{type:'json_object'}})};
             // Workers reject redirect:"error" before sending the request.
@@ -224,7 +263,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
             await response.body?.cancel().catch(()=>{});
             throw new AppError('模型接口返回了重定向，站点已停止转发。',502,'MODEL_PROVIDER_REDIRECT',false,'provider');
           }
-          if(!response.ok){await response.body?.cancel().catch(()=>{});throw new AppError(response.status===401||response.status===403?'模型供应商拒绝了密钥或该模型权限。':response.status===429?'模型供应商额度或频率已达上限。':'模型供应商未完成请求，请检查模型名称或稍后重试。',response.status===429?429:502,response.status===401||response.status===403?'MODEL_AUTH':response.status===429?'MODEL_QUOTA':'MODEL_PROVIDER_ERROR',false,'provider');}
+          if(!response.ok)throw await upstreamFailure(response,timeout.signal);
           let output;
           try{output=await boundedJSON(response,128*1024,timeout.signal);}
           catch{
@@ -238,17 +277,17 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
           if(choice?.finish_reason==='content_filter'||choice?.message?.refusal)throw new AppError('模型服务未完成此片段的分析；已保留其他线索。可以检查并移除无关内容后重试。',502,'MODEL_OUTPUT_REFUSED',false,'validating');
           if(choice?.finish_reason!=='stop')throw new AppError('模型输出未正常结束，当前片段未计为成功；已保留其他片段，可以重试。',502,'MODEL_STREAM_INTERRUPTED',true,'generating');
           const parsed=parseModelJSON(choice?.message?.content);
+          const usage=safeUsage(output.usage);
           if(report){
-            try{return json(report==='profile'?profileOutput(parsed,reportItems):reportProviderOutput(report,parsed,reportItems));}
+            try{const result=report==='profile'?profileOutput(parsed,reportItems):report==='profile-audit'?profileAuditOutput(parsed,reportItems):reportProviderOutput(report,parsed,reportItems);return json({...result,usage,model,provider:provider.id,elapsed_ms:Math.max(0,now()-started)});}
             catch{
-              const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。',profile:'模型未返回可校验的结构化画像。'}[report];
+              const message={audit:'模型返回的复核编号无效。',extract:'模型返回的提取结果格式无效。',context:'模型未返回可校验的情境复核结果。',profile:'模型未返回可校验的结构化画像。','profile-audit':'模型未完整复核候选结论，当前批次未计为完成。'}[report];
               throw new AppError(message,502,'MODEL_OUTPUT_INVALID',true,'validating');
             }
           }
-          if(probe){if(parsed.ok!==true)throw new AppError('模型连接成功，但没有返回预期的短 JSON，请检查模型是否支持 JSON 输出。',502,'MODEL_OUTPUT_INVALID',true,'validating');return json({ok:true,provider:provider.id,model,elapsed_ms:Math.max(0,now()-started)});}
+          if(probe){if(parsed.ok!==true)throw new AppError('模型连接成功，但没有返回预期的短 JSON，请检查模型是否支持 JSON 输出。',502,'MODEL_OUTPUT_INVALID',true,'validating');return json({ok:true,provider:provider.id,model,usage,elapsed_ms:Math.max(0,now()-started)});}
           const task=synthesis?'synthesis':data.task==='events'?'events':'extract';
           if(!hasModelResultShape(task,parsed))throw new AppError('模型未返回此阶段完整且有界的结构，当前片段未计为成功。已完成片段仍保留，可以拆小片段重试。',502,'MODEL_OUTPUT_INVALID',true,'validating');
-          const usage=Object.fromEntries(Object.entries(output.usage||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens'].includes(k)&&Number.isFinite(v)));
           if(synthesis)return json({profiles:parsed.profiles,usage});
           if(data.task==='events'){
             return json({events:parsed.events,usage});
@@ -257,9 +296,10 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         }finally{clearTimeout(timer);request.signal.removeEventListener('abort',abort);active--;}
       }
       if(!['GET','HEAD'].includes(request.method))throw new AppError('请求方式不支持。',405);
-      const assetPath=path==='/'?'/index.html':path;
+      let assetPath;try{assetPath=path==='/'?'/index.html':decodeURI(path);}catch{throw new AppError('页面路径无效。',400);}
       const asset=Object.hasOwn(assets,assetPath)?assets[assetPath]:null;if(!asset)throw new AppError('页面不存在。',404);
-      return new Response(request.method==='HEAD'?null:asset.body,{headers:{...HEADERS,'content-type':asset.type,'cache-control':path.endsWith('.html')||path==='/'?'no-store':'no-cache'}});
+      const body=asset.encoding==='base64'?Uint8Array.from(atob(asset.body),c=>c.charCodeAt(0)):asset.body;
+      return new Response(request.method==='HEAD'?null:body,{headers:{...HEADERS,'content-type':asset.type,'cache-control':path.endsWith('.html')||path==='/'?'no-store':'no-cache'}});
     }catch(error){
       const known=error instanceof AppError,retryAfter=known&&Number.isFinite(error.retryAfterSeconds)?Math.max(1,Math.ceil(error.retryAfterSeconds)):null;
       return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});

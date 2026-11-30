@@ -22,7 +22,7 @@ test('shared team quota reserves before provider calls, across Worker instances,
   const post=async(id,body)=>worker().fetch(request(id,body),settings);
   const config=async id=>(await worker().fetch(new Request(origin+'/api/config',{headers:id?{'oai-authenticated-user-id':id}:{}}),settings)).json();
   assert.equal((await config()).free.cloud_configured,true);
-  assert.equal((await config()).free.mode,'browser');
+  assert.equal((await config()).free.mode,'unavailable');
   assert.equal((await config('user-one')).free.mode,'cloud');
   assert.notEqual((await post(null)).status,200);
   assert.equal((await post('user-one',{...payload,remote_consent:false})).status,403);

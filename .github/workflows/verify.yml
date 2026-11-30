@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,7 +34,13 @@ jobs:
         working-directory: hosted
       - run: node eval/run.mjs --mode gold-replay --profile browser --selection priority --strict
       - run: node eval/run.mjs --mode gold-replay --profile browser --selection all --strict
+      - name: Active structured pipeline contract evaluation
+        run: node eval/structured-run.mjs --mode contract --strict
       - run: npm run build
         working-directory: hosted
       - run: npm run check:build
         working-directory: hosted
+      - name: Verify unified local launcher
+        run: node scripts/start-local.mjs --check --no-install
+      - name: Verify local HTTP runtime and identity boundary
+        run: node scripts/smoke-local.mjs
