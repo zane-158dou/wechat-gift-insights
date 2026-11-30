@@ -6,7 +6,7 @@ export function reportHeading(c={}){
  if(c.report_state==='interrupted')return '阶段画像 · 本轮已暂停或中断';
  if(c.report_state==='sampled')return '选读报告已完成（非全文）';
  if(c.complete===true)return '全文分析已完成';
- return c.scope==='balanced'?'按时间抽样的阶段画像':'部分分析结果';
+ return c.scope==='balanced'?'按时间抽样的阶段画像':'当前为部分分析结果';
 }
 export function coverageWarning(c={}){
  if(c.complete||c.synthesis_status==='demo')return '';
@@ -18,15 +18,21 @@ export function synthesisLine(c={}){
  if(s==='demo')return '跨日期归纳：演示中预设的观察。';
  if(s==='no_evidence')return '跨日期归纳：当前已接受证据不足，未作跨日期判断。';
  if(s==='skipped')return '跨日期归纳未执行。';
+ const omitted=c.synthesis_omitted_evidence?' · '+n(c.synthesis_omitted_evidence)+' 条来源未进入归纳':'';
+ if(c.synthesis_claims_total==null&&['complete','partial','failed'].includes(s)&&c.analysis_phase!=='extract'&&c.analysis_phase!=='audit'){
+   const label=s==='complete'?'跨日期归纳已完成':s==='partial'?'跨日期归纳部分完成':'最终跨日期归纳已中断';
+   return label+'；旧报告未记录原子事实归纳分母'+omitted+'。';
+ }
  if(c.synthesis_claims_total==null||(!c.synthesis_claims_total&&['pending','failed','running'].includes(s))){
-   return (c.report_state==='interrupted'?'本轮已中断，最终归纳尚未启动':'等待选定聊天提取与复核完成，尚未启动最终归纳')+'。当前已保留 '+n(c.validated_claims)+' 条有效结论。';
+   return (c.report_state==='interrupted'?'本轮已中断，最终归纳尚未启动':'等待选定聊天提取与复核完成，尚未启动最终归纳')+'。当前已保留 '+n(c.validated_claims)+' 条有效结论'+omitted+'。';
  }
  const labels={running:'正在进行最终跨日期归纳',complete:'跨日期归纳已完成',partial:'跨日期归纳部分完成',failed:'最终跨日期归纳已中断',pending:'等待最终归纳'};
- return (labels[s]||'跨日期归纳：'+(s||'未记录'))+'。已考虑 '+n(c.synthesis_claims_considered)+' / '+n(c.synthesis_claims_total)+' 条已接受原子事实'+(c.synthesis_groups?' · '+n(c.synthesis_completed_groups)+' / '+n(c.synthesis_groups)+' 个任务组':'')+(c.synthesis_omitted_evidence?' · '+n(c.synthesis_omitted_evidence)+' 条证据未进入归纳':'')+'。';
+ return (labels[s]||'跨日期归纳：'+(s||'未记录'))+'。已考虑 '+n(c.synthesis_claims_considered)+' / '+n(c.synthesis_claims_total)+' 条已接受原子事实'+(c.synthesis_groups?' · '+n(c.synthesis_completed_groups)+' / '+n(c.synthesis_groups)+' 个任务组':'')+omitted+'。';
 }
 export function auditLine(c={}){
  const labels={not_run:'未执行',in_progress:'当前候选持续复核中',partial:'当前候选部分复核',complete:c.selected_extraction_complete===false?'当前候选结论已复核（非全部聊天）':c.report_state==='running'?'当前候选结论已复核（分析仍在进行）':'当前分析范围的候选结论已复核'};
- return '模型语义复核：'+(labels[c.audit_status]||'未记录')+' · 核对 '+n(c.audited_claims)+' / '+n(c.audit_candidates??c.audited_claims)+' 条候选 · 排除 '+n(c.rejected_by_audit)+' 条未获支持的解释。';
+ const count=Number(c.audit_candidates??c.audited_claims)||0;
+ return '模型语义复核：'+(labels[c.audit_status]||'未记录')+(count?' · 核对 '+n(c.audited_claims)+' / '+n(count)+' 条候选':' · 暂无候选计数')+' · 排除 '+n(c.rejected_by_audit)+' 条未获支持的解释。';
 }
 export function rejectionLine(c={}){
  if(!c.rejected_claims)return '';
