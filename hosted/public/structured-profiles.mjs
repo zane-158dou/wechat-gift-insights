@@ -30,6 +30,7 @@ export const PROFILE_SYSTEM = [
   'phase=extract 时处理当前连续片段；phase=synthesis 时输入是前面已发现事实的跨时间原话，请结合早晚变化、跨会话重复和双方看法归纳，重点输出新增的 change/personality/behavior/value/perception/relationship，已有偏好仅在发现冲突或需要修正时输出。不要声称读过未提供的记录。',
   'memory 若存在，是 Honcho 返回的辅助历史线索，可能过时或有误，只用于帮助理解/寻找反证。它不能成为证据，不得引用其中内容为原话。所有结论仍须由当前 rows 的真实 id 和逐字引文支持。对照不了本地聊天的记忆不加入 claims。',
   '可选的 object 为 {name:具体对象,attributes:[{name:属性名,value:属性值}]}，pain_points 为明确困扰的短句数组，missing_info 为需要向当事人确认的问题数组（各最多6项）。属性、困扰必须由所列原话支持，未知信息只能写成待确认问题，不能补造品牌、尺寸、预算或用途。',
+  '仅在 phase=synthesis，引用不超过240个字符的整条短消息时，优先在 evidence 或 counter_evidence 数组中直接填写 rows 中真实的整数 id，例如格式为 [消息编号]。程序会取回整条原文和发送者。长消息仍用 {id,quote} 逐字引用。消息编号不能取自 claim_id 或数组下标；每个判断至少引用一条对应人物自己的发言。没有可信的新增判断时，返回 {"claims":[]}。不要为了填满分类重述已有结论。',
   'known_claims 是此前已提取的候选事实目录，不能替代 rows 原文。synthesis 时按 focus 对同人、同对象、跨时间的证据归纳；矛盾保留为 uncertain 及反证。输入可能只是分层归纳的一页，不能声称总结了未提供的其他页。',
   'gift_label 必须由语义理解给出具体对象，例如“手冲咖啡”“便携磨豆机”，不能写“兴趣爱好”“生活方式”等栏目名。送礼建议仍应尊重预算、已有物品、禁忌与本人确认。不要编造商品、价格、链接。'
 ].join('\n');
@@ -72,11 +73,13 @@ function knownClaims(values,ids) {
 const defaultUncertainty = '这是对所选聊天的模型解读；原文引用已核对，解释仍需本人确认。';
 // Server, browser, audit and checkpoint validation may all see an already normalized claim.
 const appendKnownWarning = (uncertainty, warning) => uncertainty.includes(warning) ? uncertainty : compact([uncertainty,warning]).join(' ');
-function evidenceRefs(value, ledger, maximum) {
+function evidenceRefs(value, ledger, maximum, allowWholeRows) {
   if (!Array.isArray(value) || value.length>maximum) return null;
   const out = [], seen = new Set();
-  for (const item of value) {
-    const row = ledger.get(item?.id);
+  for (const reference of value) {
+    const wholeRow = allowWholeRows && Number.isSafeInteger(reference);
+    const row = ledger.get(wholeRow ? reference : reference?.id);
+    const item = wholeRow && row ? {id:row.id, quote:row.text} : reference;
     if (!row || !string(item.quote,240) || !row.text.includes(item.quote)) return null;
     const key = JSON.stringify([item.id,item.quote]);
     if (seen.has(key)) continue;
@@ -107,7 +110,7 @@ export function profileOutput(output, rawInput) {
         (item.gift_label!==undefined && !string(item.gift_label,70,true)) ||
         (item.uncertainty!==undefined && !string(item.uncertainty,650,true))) { reject('format');continue; }
     if(!Array.isArray(item.evidence)||item.evidence.length>8||(item.counter_evidence!==undefined&&(!Array.isArray(item.counter_evidence)||item.counter_evidence.length>6))){reject('format');continue;}
-    const evidence = evidenceRefs(item.evidence,ledger,8), counter = evidenceRefs(item.counter_evidence ?? [],ledger,6);
+    const evidence = evidenceRefs(item.evidence,ledger,8,input.phase==='synthesis'), counter = evidenceRefs(item.counter_evidence ?? [],ledger,6,input.phase==='synthesis');
     if (!evidence?.length || !counter) { reject('source');continue; }
     const own = evidence.filter(ref=>ref.side===item.side);
     if (!own.length) { reject('source');continue; }
@@ -498,6 +501,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
   const cache=new Map(checkpoint.filter(e=>e?.identity===settingsKey).map(e=>[e.key,e]));
   const usage={scope:'current_run',requests:0,cached_requests:0,imported_cache_hits:0,input_tokens:0,output_tokens:0,total_tokens:0,retries:0,split_batches:0,failed_requests:0,unknown_usage_requests:0,tokens_complete:true,note:'仅统计本轮供应商返回的用量；失败或未返回统计的请求可能另行计费，最终费用以供应商账单为准。'};
   let rejected=0,rejectedByAudit=0,audited=0,auditCandidates=0,auditOmitted=0,synthesisStatus='pending',synthesisCount=0,synthesisOmitted=0,synthesisGroups=0,synthesisDone=0;
+  let unverifiedGroups=0;
   const considered=new Set(),sourceIds=new Set();let atomicTotal=null,atomicIds=null;
   let runState='running',currentPhase='extract',interimTopics=[],interimUpdates=0;
   const breakdown={format:0,source:0,semantic:0,capacity:0,unknown:0};
@@ -533,7 +537,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
         omitted:rows.length-selected.complete,media_or_empty:Math.max(0,rawTotal-rows.length),omitted_by_reason:parsed.omittedByReason??null,rejected_claims:rejected,
         validated_claims:accepted.length,quality_status:rejected?(accepted.length?'partial_validation':'validation_failed'):(accepted.length?'evidence_available':'no_evidence'),
         synthesis_status:synthesisStatus,synthesis_source_count:synthesisCount,synthesis_omitted_evidence:synthesisOmitted,
-        synthesis_groups:synthesisGroups,synthesis_completed_groups:synthesisDone,synthesis_claims_considered:atomicIds?[...considered].filter(id=>atomicIds.has(id)).length:0,synthesis_claims_total:atomicTotal,
+        synthesis_groups:synthesisGroups,synthesis_completed_groups:synthesisDone,synthesis_unverified_groups:unverifiedGroups,synthesis_claims_considered:atomicIds?[...considered].filter(id=>atomicIds.has(id)).length:0,synthesis_claims_total:atomicTotal,
         audit_status:auditRequest?(runState==='running'&&['extract','audit'].includes(currentPhase)?'in_progress':auditOmitted||audited<auditCandidates?'partial':'complete'):'not_run',audited_claims:audited,audit_candidates:auditCandidates,audit_omitted:auditOmitted,rejected_by_audit:rejectedByAudit,
         session_count:new Set(rows.map(r=>r.session)).size,
         note:'覆盖率描述读取范围；逐字校验和模型复核均不能保证语义或性格判断正确。'},
@@ -556,7 +560,12 @@ export async function generateStructuredProfiles(parsed, options={}) {
         const validCount=v=>Number.isSafeInteger(v)&&v>=0,u=raw?.usage;
         if(!u||!(validCount(u.input_tokens)||validCount(u.prompt_tokens))||!(validCount(u.output_tokens)||validCount(u.completion_tokens))){usage.unknown_usage_requests++;usage.tokens_complete=false;}
         const result=validate(raw,input);
-        if(!audit&&result.rejected&&!result.claims.length)throw error('模型给出的结论均未通过原文或身份核验，当前片段需要重试。');
+        if(!audit&&result.rejected&&!result.claims.length){
+          // A valid response with no supported new synthesis does not invalidate the audited atomic facts.
+          // Leave this page out of the checkpoint so a later run can retry just the unverified group.
+          if(input.phase==='synthesis'){aborted(signal);return result;}
+          throw error('模型给出的结论均未通过原文或身份核验，当前片段需要重试。');
+        }
         aborted(signal);
         const entry={key,identity:settingsKey,phase:input.phase,fragment_identity:fragmentIdentity,input,result,usage:used,origin:'session'};
         cache.set(key,entry);const existing=checkpoint.findIndex(e=>e.key===key);if(existing>=0)checkpoint[existing]=entry;else checkpoint.push(entry);
@@ -692,6 +701,12 @@ export async function generateStructuredProfiles(parsed, options={}) {
       }
       throw e;
     }
+    if(result.rejected && result.claims.length===0){
+      merge(result);
+      unverifiedGroups++;
+      onPartial?.(snapshot());
+      return false;
+    }
     merge({...result,claims:await auditClaims(result.claims,index)});
     for(const c of page)considered.add(c.claim_id);for(const row of input.rows)sourceIds.add(row.id);synthesisCount=sourceIds.size;
     onPartial?.(snapshot());return true;
@@ -735,7 +750,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
       }
       // Count original facts considered; derived claims do not inflate atomic coverage.
       for(const id of [...considered])if(!atomicIds.has(id))considered.delete(id);
-      synthesisStatus=synthesisOmitted?'partial':'complete';
+      synthesisStatus=synthesisOmitted||unverifiedGroups?'partial':'complete';
     }
     aborted(signal);runState='done';currentPhase='done';if(['complete','no_evidence'].includes(synthesisStatus))interimTopics=[];const result=snapshot();onPartial?.(result);return result;
   } catch(e) {
