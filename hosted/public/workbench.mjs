@@ -21,7 +21,7 @@ function refresh(){
   $('generate').disabled=locked||!canUseModel||!$('remote-consent').checked;
   $('remote-consent').disabled=locked||!canUseModel;
   $('context-note').disabled=locked||!parsed;
-  for(const id of ['chat-file','pick-file','load-sample','view-demo','config-retry','custom-api-key','custom-model','custom-provider','activate-pro','person-name-0','person-name-1','profile-scope'])$(id).disabled=locked;
+  for(const id of ['chat-file','pick-file','load-sample','view-demo','config-retry','custom-api-key','custom-model','custom-provider','activate-pro','person-name-0','person-name-1','profile-scope','profile-max-requests','profile-max-tokens'])$(id).disabled=locked;
   $('model-mode').disabled=locked||!config||!$('model-mode').value;
   $('save-model').disabled=$('model-mode').disabled;
   $('check-model').hidden=$('model-mode').value!=='custom';
@@ -89,7 +89,17 @@ $('check-model').onclick=async()=>{
 };
 $('activate-pro').onclick=async()=>{try{const r=await fetch('/api/activate',{method:'POST',headers:{'content-type':'application/json','x-wgi-request':'1'},body:JSON.stringify({token:$('activation-code').value})});const b=await r.json();if(!r.ok)throw Error(b.error);$('activation-code').value='';await capabilities();}catch(e){error(e.message);}};
 function download(blob,name){const a=node('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
-function analysisOptions(){return {...settings,scope:$('profile-scope').value,memory};}
+function readBudget(){
+  const read=id=>{const raw=$(id).value.trim();if(!raw)return null;const n=Number(raw);if(!Number.isSafeInteger(n)||n<1)throw Error('预算必须为正整数，留空表示不设该限制。');return n;};
+  return {max_requests:read('profile-max-requests'),max_tokens:read('profile-max-tokens')};
+}
+function analysisOptions(){return {...settings,scope:$('profile-scope').value,memory,budget:readBudget()};}
+function syncRunProgress(c){
+  if(!c)return;const bar=$('run-progress');
+  if(c.analysis_phase==='synthesis'&&c.synthesis_groups){bar.max=c.synthesis_groups;bar.value=c.synthesis_attempted_groups??c.synthesis_completed_groups??0;bar.setAttribute('aria-label','已处理归纳任务组（包括待修复）');}
+  else if(c.analysis_phase==='audit'){bar.removeAttribute('value');bar.setAttribute('aria-label','正在语义复核');}
+  else if(c.total_batches){bar.max=c.total_batches;bar.value=c.batches||0;bar.setAttribute('aria-label','已完成提取及复核的批次进度');}
+}
 function refreshCheckpoint(){message('checkpoint-state',reportCheckpoint.length?`已保留 ${reportCheckpoint.length} 个成功分析步骤；可下载后在另一台设备恢复。`:'尚无已完成批次。');refresh();}
 async function updatePlan(){
   const generation=++planGeneration,source=parsed;
@@ -154,7 +164,7 @@ function readNames(){
 }
 function inputChanged(){
   if(!parsed)return;
-  try{readNames();}catch(e){error(e.message);return;}
+  try{readNames();readBudget();}catch(e){error(e.message);return;}
   reportCheckpoint=[];resetReports();honchoUI?.reset({identityChanged:true});identity();error();refreshCheckpoint();updatePlan();
 }
 for(const side of [0,1])$(`person-name-${side}`).onchange=inputChanged;
@@ -214,9 +224,10 @@ async function generate(){
   try{
     currentPlan=await planStructuredAnalysis(parsed,analysisOptions());
     await preflight(controller.signal);
-    structured=await generateStructuredProfiles(parsed,{...settings,consent:$('remote-consent').checked,signal:controller.signal,scope:$('profile-scope').value,checkpoint:reportCheckpoint,memory,
-      onProgress:(text,detail)=>{message('run-status',text);const c=detail?.coverage,bar=$('run-progress');if(detail?.phase==='synthesis'&&c?.synthesis_groups){bar.max=c.synthesis_groups;bar.value=c.synthesis_completed_groups||0;bar.setAttribute('aria-label','最终归纳任务组进度');}else if(detail?.phase==='audit'){bar.removeAttribute('value');bar.setAttribute('aria-label','当前语义复核');}else if(c&&c.total_batches){bar.max=c.total_batches;bar.value=c.batches||0;bar.setAttribute('aria-label','已完成提取及复核的批次进度');}refreshCheckpoint();},
-      onPartial:report=>{structured=report;if(Date.now()-lastPartialRender>1500){showReports();lastPartialRender=Date.now();}refreshCheckpoint();}
+    const budget=readBudget();
+    structured=await generateStructuredProfiles(parsed,{...settings,budget,repairSynthesis:true,consent:$('remote-consent').checked,signal:controller.signal,scope:$('profile-scope').value,checkpoint:reportCheckpoint,memory,
+      onProgress:(text,detail)=>{message('run-status',text);syncRunProgress(detail?.coverage);refreshCheckpoint();},
+      onPartial:report=>{structured=report;syncRunProgress(report.coverage);if(Date.now()-lastPartialRender>1500){showReports();lastPartialRender=Date.now();}refreshCheckpoint();}
     });
     showReports();$('reports-title').focus();
     const c=structured.coverage;
