@@ -1,3 +1,4 @@
+import {reportHeading,synthesisLine,auditLine,rejectionLine,coverageWarning} from './profile-status.mjs';
 const list = value => Array.isArray(value) ? value : [];
 const node = (tag, text, className) => {
   const el = document.createElement(tag);
@@ -79,21 +80,19 @@ export function renderStructuredReport(report, {cards,shared,coverage,userNote='
   const c=report.coverage||{}, total=Number(c.total)||0, processed=Number(c.processed_complete_messages??c.processed)||0, eligible=Number(c.eligible)||0;
   const complete=c.complete===true&&processed>=eligible;
   const line=node('div',null,'coverage-title');
-  line.append(node('strong',complete?'全文分析已完成':c.scope==='balanced'?'按时间抽样的阶段画像':'部分分析结果'),node('span',`${processed.toLocaleString('zh-CN')} / ${eligible.toLocaleString('zh-CN')} 条可分析文字`));
+  line.append(node('strong',reportHeading(c)),node('span',`${processed.toLocaleString('zh-CN')} / ${eligible.toLocaleString('zh-CN')} 条可分析文字`));
   const bar=node('progress');bar.max=Math.max(1,eligible);bar.value=processed;bar.setAttribute('aria-label','已分析文字消息比例');
   coverage.append(line,bar,node('p',`原始消息 ${total.toLocaleString('zh-CN')} 条 · ${c.batches||0} / ${c.total_batches||0} 个所选批次完成${c.date_start?` · ${c.date_start.slice(0,10)} 至 ${(c.date_end||c.date_start).slice(0,10)}`:''}`,'field-hint'));
-  if(!complete)coverage.append(node('p','下列判断仅适用于已读片段；未读聊天可能包含更近的变化、反例或禁忌。','coverage-warning'));
-  if(c.rejected_claims)coverage.append(node('p',`${c.rejected_claims} 条模型输出未通过格式、来源或语义复核，已排除${c.quality_status==='validation_failed'?'；本轮没有可用的已核验结论':''}。`,'coverage-warning'));
-  const synthesis={complete:'跨日期归纳已完成',partial:'跨日期归纳部分完成',pending:'跨日期归纳尚未完成',no_evidence:'不足以进行跨日期归纳',skipped:'跨日期归纳未执行',demo:'演示中预设的跨日期观察'};
-  if(c.synthesis_status)coverage.append(node('p',`${synthesis[c.synthesis_status]||'跨日期归纳：'+c.synthesis_status}${c.synthesis_source_count?` · 复核 ${c.synthesis_source_count} 条来源消息`:''}${c.synthesis_omitted_evidence?` · 另有 ${c.synthesis_omitted_evidence} 条来源未进入归纳`:''}`,'field-hint'));
-  if(c.synthesis_claims_total!=null)coverage.append(node('p',`跨日期归纳已考虑 ${Number(c.synthesis_claims_considered||0).toLocaleString('zh-CN')} / ${Number(c.synthesis_claims_total||0).toLocaleString('zh-CN')} 条已接受结论${c.synthesis_groups?` · ${c.synthesis_completed_groups??c.completed_groups??0} / ${c.synthesis_groups} 个分组`:''}。`,'field-hint'));
-  if(c.audit_status){
-    const audit={complete:'已完成',partial:'部分完成',not_run:'尚未执行'};
-    coverage.append(node('p',`模型语义复核：${audit[c.audit_status]||c.audit_status}${c.audited_claims!=null?` · 核对 ${c.audited_claims} 条结论`:''}${c.rejected_by_audit?` · 排除 ${c.rejected_by_audit} 条未获支持的解释`:''}。`,'field-hint'));
-  }
+  const warning=coverageWarning(c);if(warning)coverage.append(node('p',warning,'coverage-warning'));
+  const rejected=rejectionLine(c);if(rejected)coverage.append(node('p',rejected,'coverage-warning'));
+  if(c.synthesis_status)coverage.append(node('p',synthesisLine(c),'field-hint'));
+  if(c.audit_status)coverage.append(node('p',auditLine(c),'field-hint'));
+  if(c.interim_updates)coverage.append(node('p','已更新 '+c.interim_updates+' 次阶段主题汇总，不增加模型调用；最终全局复核另计。','field-hint'));
   if(report.usage?.requests||report.usage?.cached_requests){
     const u=report.usage;
     coverage.append(node('p',`本轮供应商已返回的用量：模型请求 ${u.requests} 次 · 输入 ${Number(u.input_tokens||0).toLocaleString('zh-CN')} tokens · 输出 ${Number(u.output_tokens||0).toLocaleString('zh-CN')} tokens${u.cached_requests?` · 复用 ${u.cached_requests} 个已完成结果`:''}${u.split_batches?` · 自动拆分 ${u.split_batches} 次`:''}。`,'field-hint'));
+    if(u.deduplicated_candidates||u.reused_audit_candidates)coverage.append(node('p',`精确候选去重 ${u.deduplicated_candidates||0} 条 · 复用候选复核 ${u.reused_audit_candidates||0} 条。`,'field-hint'));
+    if(u.requests_by_phase)coverage.append(node('p',`本轮提取 ${u.requests_by_phase.extract||0} 次 · 复核 ${u.requests_by_phase.audit||0} 次 · 归纳 ${u.requests_by_phase.synthesis||0} 次 · 失败 ${u.failed_requests||0} 次。`,'field-hint'));
     if(u.unknown_usage_requests)coverage.append(node('p',`${u.unknown_usage_requests} 次请求缺少完整用量，费用以供应商账单为准。`,'field-hint'));
     else if(u.note)coverage.append(node('p',u.note,'field-hint'));
   }
@@ -124,5 +123,6 @@ export function renderStructuredReport(report, {cards,shared,coverage,userNote='
     perceptions.append(group);
   }
   shared.append(perceptions);
+  if(list(report.interim_topics).length){const section=node('article',null,'panel desk-panel shared-profile');section.append(node('h3','阶段主题汇总（尚未完成全局复核）'),node('p','按已复核事实的主题及日期整理，不代表偏好已经改变，不参与自动选礼。','coverage-warning'));for(const t of report.interim_topics){section.append(node('h4',sourceName(report,t.side)+' · '+t.topic),node('p',t.claims_count+' 条结论 · '+t.distinct_dates+' 个日期 · '+t.first_date+' 至 '+t.last_date,'field-hint'),node('p','较早：'+t.first_statement),node('p','较近：'+t.last_statement));}shared.append(section);}
   if(userNote){const note=node('section',null,'profile-user-note');note.append(node('h3','你补充的背景'),node('p',userNote),node('small','用户提供，未作为聊天证据或自动判断依据。'));shared.append(note);}
 }
