@@ -10,7 +10,7 @@ const payload={tier:'pro',provider:'qwen',model:'qwen-plus',api_key:'test-key-do
 const response=()=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"observations":[{"message_id":"m1","role":"partner","kind":"like","label":"咖啡","quote":"喜欢咖啡"}]}'}}],usage:{total_tokens:30,extra:'ignored'}}),{headers:{'content-type':'application/json'}});
 test('public default requires no API key and exposes no endpoint or secret',async()=>{
   const app=createApp();const res=await app.fetch(request('/api/config'),{WGI_MODEL_API_KEY:'hidden-secret'});const body=await res.json();
-  assert.equal(body.free.mode,'browser');assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
+  assert.equal(body.free.mode,'unavailable');assert.equal(body.free.available,false);assert.equal(body.analysis.browser_model,false);assert.equal(body.pro.mode,'trial');assert.equal(body.pro.payment_configured,false);assert.equal(body.limits.max_messages,60000);
   assert.equal(body.version, (await import('../hosted/package.json', {with:{type:'json'}})).default.version);assert.equal(body.limits.max_zip_bytes,512*1024*1024);
   assert.equal(JSON.stringify(body).includes('hidden-secret'),false);assert.equal(body.user.signed_in,false);
 });
@@ -136,10 +136,10 @@ test('events response shape failures are recoverable and do not become empty suc
   }
 });
 
-test('a provider quota response is distinguished from the resumable site rate window',async()=>{
-  const app=createApp({fetchImpl:async()=>new Response('vendor debug containing synthetic-secret',{status:429,headers:{'retry-after':'1'}})});
+test('an explicit provider quota error is terminal and omits vendor details',async()=>{
+  const app=createApp({fetchImpl:async()=>Response.json({error:{code:'insufficient_quota',message:'vendor debug containing synthetic-secret'}},{status:429,headers:{'retry-after':'1'}})});
   const res=await app.fetch(request('/api/models/analyze-chunk',{...payload,task:'events'}));const body=await res.json();
-  assert.equal(res.status,429);assert.equal(body.code,'MODEL_QUOTA');assert.equal(body.retryable,false);assert.equal(body.phase,'provider');assert.equal(body.retry_after_seconds,undefined);assert.equal(res.headers.get('retry-after'),null);assert.ok(!JSON.stringify(body).includes('synthetic-secret'));
+  assert.equal(res.status,429);assert.equal(body.code,'MODEL_QUOTA');assert.equal(body.retryable,false);assert.equal(body.phase,'quota');assert.equal(body.retry_after_seconds,undefined);assert.equal(res.headers.get('retry-after'),null);assert.ok(!JSON.stringify(body).includes('synthetic-secret'));
 });
 
 test('DeepSeek Flash uses non-thinking JSON mode to avoid needless reasoning latency',async()=>{

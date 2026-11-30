@@ -23,8 +23,8 @@ test('late WeChat metadata resolves two false isSelf flags, without trimming tex
   ]);
   assert.equal(result.standard.type,'application/json');
   assert.deepEqual(JSON.parse(await result.standard.text()),{blob_type:'chat',blob_data:{messages:[
-    message('assistant',peerText,{alias:'联系人甲',created_at:'2023-11-15T06:13:20+08:00'}),
-    message('user','[图片]',{alias:'本人',created_at:'synthetic time'}),message('user','voice',{alias:'本人'}),
+    message('assistant',peerText,{alias:'联系人甲',created_at:'2023-11-15T06:13:20+08:00',source_row:2}),
+    message('user','[图片]',{alias:'本人',created_at:'synthetic time',source_row:6,type:'non_text'}),message('user','voice',{alias:'本人',source_row:7,type:'non_text'}),
   ]}});
 });
 
@@ -64,7 +64,7 @@ test('checks JSON grammar including ignored subtrees and trailing data', async (
 test('UTF-8 and JSON escapes survive splits across read boundaries', async () => {
   const chunk = 256*1024;
   for (const [split,tail] of [[1,'😊'],[1,'\\"'],[3,'\\u4f60']]) {
-    const prefix = '\ufeff[{"role":"user","content":"';
+    const prefix = '\ufeff[{"ignored":"'+'x'.repeat(10000)+'","role":"user","content":"';
     const pad = 'a'.repeat(chunk-Buffer.byteLength(prefix)-split);
     const raw = prefix+pad+tail+'"}]';
     const result = await importChat(new Blob([raw]));
@@ -72,17 +72,14 @@ test('UTF-8 and JSON escapes survive splits across read boundaries', async () =>
   }
 });
 
-test('>32 MiB synthetic export uses bounded reads and completes progress', async () => {
+test('>32 MiB synthetic export is rejected before reading chat payloads', async () => {
   const row = JSON.stringify(message('system','z'.repeat(64*1024)))+',';
   const source = new Blob(['[',...Array(513).fill(row),JSON.stringify(message('user','end')),']']);
   assert.ok(source.size > 32*1024*1024);
-  let reads = 0, last = 0;
+  const reads = [];
   const input = {size:source.size,slice(start,end) {
-    assert.ok(end-start <= 1024*1024); reads++; return source.slice(start,end);
+    reads.push(end-start); return source.slice(start,end);
   }};
-  const out = await importChat(input,{onProgress(done,total) {
-    assert.ok(done>last && done<=total); assert.equal(total,source.size); last = done;
-  }});
-  assert.ok(reads>32); assert.equal(last,source.size);
-  assert.equal(out.omitted,513); assert.deepEqual(out.counts,[1,0]); assert.equal(out.rows[0].id,514);
+  await assert.rejects(importChat(input),/超过 32 MiB/);
+  assert.ok(reads.every(n=>n<=512));
 });

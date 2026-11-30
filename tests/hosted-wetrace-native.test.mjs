@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseRecords,inspectRecords,normalizeRecords} from '../hosted/core.mjs';
 import {extractWetraceJsonFromZip} from '../hosted/zip-reader.mjs';
+import {importChat} from '../hosted/public/chat-import.mjs';
 import {deflateRawSync} from 'node:zlib';
 
 const messages=[
@@ -77,6 +78,15 @@ test('Wetrace ZIP extracts only chats/*.json; ignores contacts and large media',
 test('multiple chats in ZIP require explicit selection',async()=>{
   const zip=buildArchive([{name:'export/chats/a.json',content:document()},{name:'export/chats/b.json',content:document()}]);
   await assert.rejects(extractWetraceJsonFromZip(zip),/多个聊天/);
+  await assert.rejects(importChat(new File([zip],'multiple.zip')),/多个聊天/);
+});
+
+test('active structured importer accepts a single-chat ZIP with exact omission counts and stable selected-chat hash',async()=>{
+  const zip=buildArchive([{name:'export/chats/test.json',content:document()},{name:'media/ignored.jpg',content:'image'}]);
+  const a=await importChat(new File([zip],'export.zip')),b=await importChat(new File([document()],'test.json'));
+  assert.equal(a.total,6);assert.equal(a.rows.length,4);assert.equal(a.omitted,2);
+  assert.equal(a.importInfo.archive_entry,'export/chats/test.json');assert.equal(a.importInfo.fingerprint_scope,'selected_chat_bytes');
+  assert.equal(a.fingerprint,b.fingerprint);assert.deepEqual(a.rows,b.rows);
 });
 
 test('Wetrace ZIP supports stored files and streaming data descriptors',async()=>{

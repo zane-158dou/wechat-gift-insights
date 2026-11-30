@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createApp} from '../hosted/server.mjs';
-import {generateStructuredProfiles,PROFILE_SYSTEM} from '../hosted/public/structured-profiles.mjs';
+import {generateStructuredProfiles,PROFILE_SYSTEM,PROFILE_AUDIT_SYSTEM} from '../hosted/public/structured-profiles.mjs';
 
 const origin='https://gift.example';
 const options={mode:'custom',provider:'deepseek',model:'deepseek-flash',api_key:'fixture-never-real',consent:true,scope:'full'};
@@ -19,9 +19,13 @@ test('structured browser workflow uses real server provider contract and validat
     const payload=JSON.parse(init.body);upstream.push(payload);
     assert.equal(url,'https://api.deepseek.com/chat/completions');
     assert.equal(init.redirect,'manual');assert.deepEqual(payload.thinking,{type:'disabled'});
-    assert.equal(payload.messages[0].content,PROFILE_SYSTEM);
     assert.equal(payload.response_format.type,'json_object');
     const input=JSON.parse(payload.messages[1].content);
+    if(input.phase==='audit'){
+      assert.equal(payload.messages[0].content,PROFILE_AUDIT_SYSTEM);
+      return completion({verdicts:input.claims.map(c=>({claim_id:c.claim_id,verdict:'supported',reason:'虚构测试中本人明确表达，条件与原话相符。'}))});
+    }
+    assert.equal(payload.messages[0].content,PROFILE_SYSTEM);
     if(input.phase==='synthesis')return completion({claims:[]});
     return completion({claims:[
       {side:0,category:'want',statement:'想要轻便相机包',gift_label:'轻便相机包',basis:'explicit',confidence:'high',status:'current',evidence:[{id:1,quote:'想找一个轻便的相机包'}],counter_evidence:[]},
@@ -32,7 +36,7 @@ test('structured browser workflow uses real server provider contract and validat
   }});
   t.mock.method(globalThis,'fetch',(path,init)=>app.fetch(new Request(new URL(path,origin),init)));
   const report=await generateStructuredProfiles({names:['A','B'],counts:[2,1],rows},options);
-  assert.equal(upstream.length,2);assert.equal(report.coverage.complete,true);
+  assert.ok(upstream.length>=3);assert.equal(report.coverage.audit_status,'complete');assert.equal(report.coverage.complete,true);
   assert.equal(report.profiles[0].claims[0].category,'want');
   assert.equal(report.profiles[1].claims[0].category,'avoid');
   assert.equal(report.profiles.flatMap(p=>p.claims).length,2);

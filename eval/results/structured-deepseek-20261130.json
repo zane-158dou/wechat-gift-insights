@@ -1,0 +1,38 @@
+{
+  "evaluation_schema": "shili-structured-eval/v1",
+  "dataset_id": "shili-structured-fictional-v1",
+  "synthetic_only": true,
+  "mode": "model",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "pipeline": "generateStructuredProfiles + createApp + report-profile + report-profile-audit",
+  "profile_schema": "2",
+  "prompt_version": "structured-1.0.0",
+  "transport": "official_provider_via_server",
+  "model_quality_measured": false,
+  "evaluation_complete": false,
+  "cases_selected": 3,
+  "cases_completed": 0,
+  "provider_requests": 1,
+  "metric_scope": "Exact normalized gift labels and listed aliases, correct person and quoted source IDs, forbidden-claim and personality limits. Narrow rubric only; not general semantic accuracy.",
+  "limitations": "Eight narrow adversarial cases, not representative of all users. Contract replay measures implementation behavior, not model intelligence. Exact label aliases intentionally cannot recognize all valid paraphrases.",
+  "results": [],
+  "blocked": {
+    "code": "MODEL_AUTH",
+    "phase": "preflight"
+  },
+  "metrics": {
+    "cases_scored": 0,
+    "cases_passed": 0,
+    "required": 0,
+    "required_matched": 0,
+    "predicted": 0,
+    "matched_predictions": 0,
+    "exact_alias_precision": null,
+    "exact_alias_recall": null,
+    "forbidden_hits": 0,
+    "provenance_errors": 0,
+    "wrong_side_predictions": 0,
+    "personality_limit_violations": 0
+  }
+}
