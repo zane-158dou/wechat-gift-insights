@@ -23,7 +23,7 @@ test('structured browser workflow uses real server provider contract and validat
     const input=JSON.parse(payload.messages[1].content);
     if(input.phase==='audit'){
       assert.equal(payload.messages[0].content,PROFILE_AUDIT_SYSTEM);
-      return completion({verdicts:input.claims.map(c=>({claim_id:c.claim_id,verdict:'supported',reason:'虚构测试中本人明确表达，条件与原话相符。'}))});
+      return completion({verdicts:input.claims.map(c=>({claim_id:c.claim_id,statement_actor:c.side,evidence_actor:c.side,statement_target:c.subject_side,evidence_target:c.subject_side,verdict:'supported',reason:'虚构测试中本人明确表达，条件与原话相符。'}))});
     }
     assert.equal(payload.messages[0].content,PROFILE_SYSTEM);
     if(input.phase==='synthesis')return completion({claims:[]});

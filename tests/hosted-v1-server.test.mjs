@@ -18,7 +18,7 @@ test('structured extraction and audit return sanitized provider usage and audita
     assert.equal(url,'https://api.deepseek.com/chat/completions');
     const sent=JSON.parse(init.body),body=JSON.parse(sent.messages[1].content);
     assert.equal(sent.thinking.type,'disabled');assert.equal(sent.response_format.type,'json_object');
-    return completion(body.phase==='audit'?{verdicts:body.claims.map(c=>({claim_id:c.claim_id,verdict:'supported',reason:'本人明确表达。'}))}:raw,{prompt_tokens:40,completion_tokens:20,total_tokens:60,api_key:'never-expose',negative:-1});
+    return completion(body.phase==='audit'?{verdicts:body.claims.map(c=>({claim_id:c.claim_id,statement_actor:c.side,evidence_actor:c.side,statement_target:c.subject_side,evidence_target:c.subject_side,verdict:'supported',reason:'本人明确表达。'}))}:raw,{prompt_tokens:40,completion_tokens:20,total_tokens:60,api_key:'never-expose',negative:-1});
   }});
   const extract=await app.fetch(request('/api/models/report-profile',input));
   assert.equal(extract.status,200);const result=await extract.json();
