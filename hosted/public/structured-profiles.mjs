@@ -94,22 +94,29 @@ export function profileOutput(output, rawInput) {
   if (!output || !Array.isArray(output.claims) || output.claims.length>MAX_CLAIMS) throw error('模型未返回可核验的结构化人物画像。');
   const ledger = new Map(input.rows.map(row=>[row.id,row])), claims = [], seen = new Set();
   let rejected = Number.isSafeInteger(output.rejected) && output.rejected>=0 && output.rejected<=MAX_CLAIMS ? output.rejected : 0;
+  const rejection_counts={format:0,source:0,unknown:0};
+  const prior=output.rejection_counts;
+  if(prior&&Object.keys(rejection_counts).every(k=>Number.isSafeInteger(prior[k])&&prior[k]>=0&&prior[k]<=MAX_CLAIMS)&&Object.keys(rejection_counts).reduce((n,k)=>n+prior[k],0)===rejected){for(const k of Object.keys(rejection_counts))rejection_counts[k]=prior[k];}
+  else rejection_counts.unknown=rejected; // Old checkpoints did not retain a reason breakdown.
+  const reject=kind=>{rejected++;rejection_counts[kind]++;};
   for (const item of output.claims) {
     if (!item || !isSide(item.side) || !CATEGORIES.has(item.category) || !string(item.statement,400) ||
         !['explicit','inferred'].includes(item.basis) || !['low','medium','high'].includes(item.confidence) ||
         !['current','historical','uncertain'].includes(item.status) ||
         (item.gift_label!==undefined && !string(item.gift_label,70,true)) ||
-        (item.uncertainty!==undefined && !string(item.uncertainty,650,true))) { rejected++;continue; }
+        (item.uncertainty!==undefined && !string(item.uncertainty,650,true))) { reject('format');continue; }
+    if(!Array.isArray(item.evidence)||item.evidence.length>8||(item.counter_evidence!==undefined&&(!Array.isArray(item.counter_evidence)||item.counter_evidence.length>6))){reject('format');continue;}
     const evidence = evidenceRefs(item.evidence,ledger,8), counter = evidenceRefs(item.counter_evidence ?? [],ledger,6);
-    if (!evidence?.length || !counter) { rejected++;continue; }
+    if (!evidence?.length || !counter) { reject('source');continue; }
     const own = evidence.filter(ref=>ref.side===item.side);
-    if (!own.length) { rejected++;continue; }
-    if (item.category==='perception' && (!isSide(item.subject_side) || item.subject_side===item.side)) { rejected++;continue; }
+    if (!own.length) { reject('source');continue; }
+    if (item.category==='perception' && (!isSide(item.subject_side) || item.subject_side===item.side)) { reject('format');continue; }
     const dates = compact(own.map(ref=>day(ref.date))), sessions = compact(own.map(ref=>ref.session));
     const crossSession = dates.length>=2 && sessions.length>=2;
-    if (item.category==='change' && (dates.length<2 || !string(item.previous,240) || !string(item.current,240))) { rejected++;continue; }
+    if (item.category==='change' && (!string(item.previous,240) || !string(item.current,240))) { reject('format');continue; }
+    if (item.category==='change' && dates.length<2) { reject('source');continue; }
     if (item.category==='change' && ((item.previous_category!==undefined && !GIFT_KINDS.has(item.previous_category)) ||
-        (item.current_category!==undefined && !GIFT_KINDS.has(item.current_category)))) { rejected++;continue; }
+        (item.current_category!==undefined && !GIFT_KINDS.has(item.current_category)))) { reject('format');continue; }
     const counterEvidence = counter.filter(ref=>!evidence.some(support=>support.id===ref.id && support.quote===ref.quote));
     let basis = item.basis, confidence = item.confidence, uncertainty = item.uncertainty?.trim() || '';
     if (['personality','behavior','value','relationship'].includes(item.category)) {
@@ -125,7 +132,7 @@ export function profileOutput(output, rawInput) {
     }
     if (basis==='inferred' && !uncertainty) uncertainty=defaultUncertainty;
     const details=claimDetails(item);
-    if(details===null){rejected++;continue;}
+    if(details===null){reject('format');continue;}
     const identity = JSON.stringify([item.side,item.category,item.subject_side ?? null,item.statement.trim(),evidence.map(ref=>[ref.id,ref.quote])]);
     if (seen.has(identity)) continue;
     seen.add(identity);
@@ -138,7 +145,7 @@ export function profileOutput(output, rawInput) {
         ...(item.previous_category && {previous_category:item.previous_category}),...(item.current_category && {current_category:item.current_category})}),
       ...details,verification:'原文、消息编号与发言人已核对；语义判断由模型生成。'});
   }
-  return {claims,rejected};
+  return {claims,rejected,rejection_counts};
 }
 
 function claimDetails(item) {
@@ -490,26 +497,43 @@ export async function generateStructuredProfiles(parsed, options={}) {
   const cache=new Map(checkpoint.filter(e=>e?.identity===settingsKey).map(e=>[e.key,e]));
   const usage={scope:'current_run',requests:0,cached_requests:0,imported_cache_hits:0,input_tokens:0,output_tokens:0,total_tokens:0,retries:0,split_batches:0,failed_requests:0,unknown_usage_requests:0,tokens_complete:true,note:'仅统计本轮供应商返回的用量；失败或未返回统计的请求可能另行计费，最终费用以供应商账单为准。'};
   let rejected=0,rejectedByAudit=0,audited=0,auditCandidates=0,auditOmitted=0,synthesisStatus='pending',synthesisCount=0,synthesisOmitted=0,synthesisGroups=0,synthesisDone=0;
-  const considered=new Set(),sourceIds=new Set();let atomicTotal=0;
+  const considered=new Set(),sourceIds=new Set();let atomicTotal=null,atomicIds=null;
+  let runState='running',currentPhase='extract',interimTopics=[],interimUpdates=0;
+  const breakdown={format:0,source:0,semantic:0,capacity:0,unknown:0};
+  const grouped=Boolean(auditRequest)&&scope==='full'&&batches.length>=16;
+  const auditMemo=new Map(),memoPages=new Set();
+  const auditKey=c=>JSON.stringify(auditCandidate(c));
+  usage.requests_by_phase={extract:0,audit:0,synthesis:0};usage.deduplicated_candidates=0;usage.reused_audit_candidates=0;
+  // Only reuse exact candidate verdicts from this conversation/model identity. Incompatible or conflicting historical verdicts are re-audited.
+  if(grouped)for(const saved of cache.values())if(saved.phase==='audit')try{
+    const input=profileAuditInput(saved.input),result=profileAuditOutput(saved.result,input);
+    if(input.rows.some(r=>{const original=source.get(r.id);return !original||r.side!==original.side||r.date!==original.date||r.session!==original.session||r.reply_to!==original.reply_to||r.quote_preview!==original.quote_preview||!original.text.includes(r.text);}))continue;
+    const verdicts=new Map(result.verdicts.map(v=>[v.claim_id,v]));
+    for(const c of input.claims){const key=auditKey(c),v=verdicts.get(c.claim_id),old=auditMemo.get(key);if(!auditMemo.has(key))auditMemo.set(key,{verdict:v,saved});else if(!old||old.verdict.verdict!==v.verdict)auditMemo.set(key,null);}
+  }catch{/* Invalid cached audit: request it again if needed. */}
   function snapshot() {
     const processed=coverageOf(completed,source),processedDates=rows.filter(r=>processed.ids.has(r.id)).map(r=>r.date).filter(Boolean).sort();
     const accepted=[...claims.values()].sort((a,b)=>a.side-b.side || (source.get(a.evidence[0].id)?.order??0)-(source.get(b.evidence[0].id)?.order??0) || a.claim_id.localeCompare(b.claim_id));
     const extractionComplete=processed.complete===rows.length&&processed.chars===totalChars;
     const rawTotal=parsed.total??parsed.metadata?.total??parsed.rows.length+(parsed.omitted??0);
+    const complete=runState==='done'&&extractionComplete&&['complete','no_evidence'].includes(synthesisStatus)&&!auditOmitted&&!(rejected&&!accepted.length);
+    const reportState=runState==='running'?'running':runState==='interrupted'?'interrupted':complete?'complete':scope==='balanced'&&!extractionComplete&&['complete','no_evidence'].includes(synthesisStatus)&&!auditOmitted&&!(rejected&&!accepted.length)?'sampled':'partial';
     return {version:PROFILE_SCHEMA_VERSION,prompt_version:PROFILE_PROMPT_VERSION,source_fingerprint:identity.source_fingerprint,
       profiles:[0,1].map(side=>({side,name:names[side],count:parsed.counts?.[side]??parsed.rows.filter(r=>r.side===side).length,claims:accepted.filter(c=>c.side===side&&!['relationship','perception'].includes(c.category))})),
       relationship:accepted.filter(c=>c.category==='relationship'),perceptions:accepted.filter(c=>c.category==='perception'),
+      interim_topics:interimTopics,
       coverage:{total:rawTotal,eligible:rows.length,selected:selected.messages,processed:processed.messages,
         selected_complete_messages:selected.complete,processed_complete_messages:processed.complete,
         batches:completedOriginal.size,completed_fragments:completed.length,total_batches:batches.length,available_batches:allBatches.length,scope,extraction_complete:extractionComplete,
-        complete:extractionComplete&&['complete','no_evidence'].includes(synthesisStatus)&&!auditOmitted&&!(rejected&&!accepted.length),
+        complete,report_state:reportState,analysis_phase:currentPhase,selected_extraction_complete:completedOriginal.size===batches.length,
+        interim_updates:interimUpdates,rejection_counts:{...breakdown},
         date_start:allDates[0]||'',date_end:allDates.at(-1)||'',processed_date_start:processedDates[0]||'',processed_date_end:processedDates.at(-1)||'',
         eligible_chars:totalChars,selected_chars:selected.chars,processed_chars:processed.chars,
         omitted:rows.length-selected.complete,media_or_empty:Math.max(0,rawTotal-rows.length),omitted_by_reason:parsed.omittedByReason??null,rejected_claims:rejected,
         validated_claims:accepted.length,quality_status:rejected?(accepted.length?'partial_validation':'validation_failed'):(accepted.length?'evidence_available':'no_evidence'),
         synthesis_status:synthesisStatus,synthesis_source_count:synthesisCount,synthesis_omitted_evidence:synthesisOmitted,
-        synthesis_groups:synthesisGroups,synthesis_completed_groups:synthesisDone,synthesis_claims_considered:considered.size,synthesis_claims_total:atomicTotal,
-        audit_status:auditRequest?(auditOmitted||audited<auditCandidates?'partial':'complete'):'not_run',audited_claims:audited,audit_candidates:auditCandidates,audit_omitted:auditOmitted,rejected_by_audit:rejectedByAudit,
+        synthesis_groups:synthesisGroups,synthesis_completed_groups:synthesisDone,synthesis_claims_considered:atomicIds?[...considered].filter(id=>atomicIds.has(id)).length:0,synthesis_claims_total:atomicTotal,
+        audit_status:auditRequest?(runState==='running'&&['extract','audit'].includes(currentPhase)?'in_progress':auditOmitted||audited<auditCandidates?'partial':'complete'):'not_run',audited_claims:audited,audit_candidates:auditCandidates,audit_omitted:auditOmitted,rejected_by_audit:rejectedByAudit,
         session_count:new Set(rows.map(r=>r.session)).size,
         note:'覆盖率描述读取范围；逐字校验和模型复核均不能保证语义或性格判断正确。'},
       usage:{...usage},checkpoint_restored:usage.imported_cache_hits>0,engine:'llm-structured',memory_used:Boolean(memory),generated_at:new Date().toISOString()};
@@ -524,7 +548,7 @@ export async function generateStructuredProfiles(parsed, options={}) {
       aborted(signal);
       let usageRecorded=false;
       try {
-        usage.requests++;
+        usage.requests++;usage.requests_by_phase[input.phase]++;
         const raw=await (audit?auditRequest:request)(input,{signal,batchIndex:index,phase:input.phase});
         const used=usageOf(raw);for(const k of ['input_tokens','output_tokens','total_tokens'])usage[k]+=used[k];
         usageRecorded=true;
@@ -546,14 +570,33 @@ export async function generateStructuredProfiles(parsed, options={}) {
       }
     }
   }
-  function merge(result) {rejected+=result.rejected||0;for(const claim of result.claims)claims.set(claimKey(claim),claim);}
+  function merge(result) {
+    rejected+=result.rejected||0;
+    if(result.rejection_counts)for(const k of ['format','source','unknown'])breakdown[k]+=result.rejection_counts[k]||0;
+    else breakdown.unknown+=result.rejected||0;
+    for(const claim of result.claims)claims.set(claimKey(claim),claim);
+  }
   async function auditClaims(values,index) {
     if(!auditRequest||!values.length)return values;
-    auditCandidates+=values.length;
-    const {pages,omitted}=candidatePages(values,source,names,'audit','');
-    auditOmitted+=omitted.length;
-    rejectedByAudit+=omitted.length;rejected+=omitted.length;
-    const accepted=[];
+    const unique=grouped?[...new Map(values.map(c=>[auditKey(c),c])).values()]:values;
+    usage.deduplicated_candidates+=values.length-unique.length;
+    auditCandidates+=unique.length;
+    const accepted=[],pending=[];
+    function apply(c,v){
+      audited++;
+      if(v.verdict==='contradicted'||v.verdict==='insufficient'){rejectedByAudit++;rejected++;breakdown.semantic++;return;}
+      accepted.push({...c,...(v.verdict==='inferred'?{basis:'inferred',confidence:'low',status:'uncertain',uncertainty:truncate(compact([c.uncertainty,v.reason]).join(' '),650)}:{}),
+        semantic_audit:{verdict:v.verdict,reason:v.reason},verification:'原文、归属和模型语义复核已完成；仍需结合上下文与本人确认。'});
+    }
+    for(const c of unique){
+      const memo=grouped?auditMemo.get(auditKey(c)):null;
+      if(!memo){pending.push(c);continue;}
+      usage.reused_audit_candidates++;
+      if(memo.saved&&!memoPages.has(memo.saved.key)){memoPages.add(memo.saved.key);usage.cached_requests++;if(memo.saved.origin==='imported')usage.imported_cache_hits++;}
+      apply(c,memo.verdict);
+    }
+    const {pages,omitted}=candidatePages(pending,source,names,'audit','');
+    auditOmitted+=omitted.length;rejected+=omitted.length;breakdown.capacity+=omitted.length;
     async function auditPage(page,depth=0) {
       const input=evidenceInput(page,source,names,{phase:'audit'});
       let result;
@@ -565,17 +608,16 @@ export async function generateStructuredProfiles(parsed, options={}) {
         throw e;
       }
       const byId=new Map(result.verdicts.map(v=>[v.claim_id,v]));
-      for(const c of page) {
-        const v=byId.get(c.claim_id);audited++;
-        if(v.verdict==='contradicted'||v.verdict==='insufficient'){rejectedByAudit++;rejected++;continue;}
-        accepted.push({...c,...(v.verdict==='inferred'?{basis:'inferred',confidence:'low',status:'uncertain',uncertainty:truncate(compact([c.uncertainty,v.reason]).join(' '),650)}:{}),
-          semantic_audit:{verdict:v.verdict,reason:v.reason},verification:'原文、归属和模型语义复核已完成；仍需结合上下文与本人确认。'});
+      for(const c of page){
+        const v=byId.get(c.claim_id);
+        if(grouped)auditMemo.set(auditKey(c),{verdict:v});
+        apply(c,v);
       }
     }
     for(const page of pages)await auditPage(page);
     return accepted;
   }
-  async function extract(batch,index,depth=0) {
+  async function extract(batch,index,depth=0,collector=null) {
     aborted(signal);
     onProgress?.(`${scope==='full'?'完整':'均衡选读'}分析 ${completedOriginal.size}/${batches.length} 批 · 已处理 ${snapshot().coverage.processed}/${rows.length} 条可读文字`,{coverage:snapshot().coverage,phase:'extract'});
     const input=profileInput({rows:batch.map(wireRow),names,phase:'extract',memory});
@@ -585,44 +627,78 @@ export async function generateStructuredProfiles(parsed, options={}) {
     catch(e) {
       if(e.retryable!==false&&splittable.has(e.code)&&depth<8) {
         const pieces=splitBatch(batch,names,memory);
-        if(pieces){usage.split_batches++;for(const part of pieces)await extract(part,index,depth+1);return;}
+        if(pieces){usage.split_batches++;for(const part of pieces)await extract(part,index,depth+1,collector);return;}
       }
       throw e;
     }
-    merge({claims:await auditClaims(result.claims,index),rejected:result.rejected});completed.push(batch);onPartial?.(snapshot());
+    if(collector){collector.push({batch,index,result});return;}
+    merge({...result,claims:await auditClaims(result.claims,index)});completed.push(batch);onPartial?.(snapshot());
+  }
+  // Incremental summaries group only already audited, model-defined topics and retain source dates.
+  // No extra paid request and no new personality/relationship or preference-change inference is made.
+  function updateInterim(){
+    const groups=new Map();
+    for(const c of claims.values()){
+      const topic=(c.object?.name||c.gift_label||c.category).normalize('NFKC').trim();
+      const key=JSON.stringify([c.side,c.category==='relationship'?'双方互动':topic.toLowerCase()]);
+      if(!groups.has(key))groups.set(key,{side:c.side,topic:c.category==='relationship'?'双方互动':topic,claims:[],dates:new Set()});
+      const g=groups.get(key);g.claims.push(c);
+      for(const e of c.evidence){const d=day(e.date);if(d)g.dates.add(d);}
+    }
+    interimTopics=[...groups.values()].filter(g=>g.dates.size>=2).sort((a,b)=>b.claims.length-a.claims.length||a.side-b.side||a.topic.localeCompare(b.topic)).slice(0,12).map(g=>{
+      const dates=[...g.dates].sort(),ordered=g.claims.slice().sort((a,b)=>source.get(a.evidence[0].id).order-source.get(b.evidence[0].id).order);
+      return {side:g.side,topic:g.topic,claims_count:g.claims.length,distinct_dates:dates.length,first_date:dates[0],last_date:dates.at(-1),first_claim_id:ordered[0].claim_id,last_claim_id:ordered.at(-1).claim_id,first_statement:ordered[0].statement,last_statement:ordered.at(-1).statement};
+    });
+    interimUpdates++;
   }
   async function runExtraction() {
     if(!batches.length)return;
-    // Validate the first request before opening a second paid request; then keep at most two in flight.
+    // Validate first request before opening a second paid request.
     await extract(batches[0],0);completedOriginal.add(0);onPartial?.(snapshot());
-    let cursor=1,failure;
+    let cursor=1,failure,nextInterim=12;
     const concurrency=Math.max(1,Math.min(2,Number(options.concurrency)||2));
-    await Promise.all(Array.from({length:Math.min(concurrency,Math.max(0,batches.length-1))},async()=>{
-      while(!failure&&cursor<batches.length) {
-        const index=cursor++;
-        try {await extract(batches[index],index);completedOriginal.add(index);onPartial?.(snapshot());}catch(e){failure??=e;}
+    while(cursor<batches.length){
+      const end=grouped?Math.min(batches.length,cursor+6):batches.length;
+      const collected=grouped?[]:null;
+      currentPhase='extract';
+      await Promise.all(Array.from({length:Math.min(concurrency,end-cursor)},async()=>{
+        while(!failure&&cursor<end){
+          const index=cursor++;
+          try{await extract(batches[index],index,0,collected);if(!collected){completedOriginal.add(index);onPartial?.(snapshot());}}catch(e){failure??=e;}
+        }
+      }));
+      if(failure)throw failure; // Successful raw requests are still in the portable checkpoint.
+      if(collected){
+        collected.sort((a,b)=>a.index-b.index);
+        currentPhase='audit';
+        onProgress?.('正在合并本组候选并批量复核原文、归属和含义…',{coverage:snapshot().coverage,phase:'audit'});
+        const reviewed=await auditClaims(collected.flatMap(item=>item.result.claims),collected[0].index);
+        for(const item of collected){merge({...item.result,claims:[]});completed.push(item.batch);completedOriginal.add(item.index);}
+        merge({claims:reviewed});currentPhase='extract';
+        if(completedOriginal.size>=nextInterim){while(nextInterim<=completedOriginal.size)nextInterim+=12;updateInterim();}
+        onPartial?.(snapshot());
       }
-    }));
-    if(failure)throw failure;
+    }
   }
   async function synthesizePage(page,focus,index,depth=0) {
     const input=evidenceInput(page,source,names,{phase:'synthesis',focus});
-    if(!input){synthesisOmitted+=new Set(page.flatMap(c=>c.evidence.map(e=>e.id))).size;return;}
+    if(!input){synthesisOmitted+=new Set(page.flatMap(c=>c.evidence.map(e=>e.id))).size;return false;}
     let result;
     try { result=await ask(input,index); }
     catch(e) {
       if(e.retryable!==false&&splittable.has(e.code)&&page.length>1&&depth<6) {
-        usage.split_batches++;const half=Math.ceil(page.length/2);await synthesizePage(page.slice(0,half),focus,index,depth+1);await synthesizePage(page.slice(half),focus,index,depth+1);return;
+        usage.split_batches++;const half=Math.ceil(page.length/2);const left=await synthesizePage(page.slice(0,half),focus,index,depth+1);const right=await synthesizePage(page.slice(half),focus,index,depth+1);return left&&right;
       }
       throw e;
     }
-    merge({claims:await auditClaims(result.claims,index),rejected:result.rejected});
+    merge({...result,claims:await auditClaims(result.claims,index)});
     for(const c of page)considered.add(c.claim_id);for(const row of input.rows)sourceIds.add(row.id);synthesisCount=sourceIds.size;
-    synthesisDone++;onPartial?.(snapshot());
+    onPartial?.(snapshot());return true;
   }
   try {
     await runExtraction();
-    const atomic=[...claims.values()],atomicIds=new Set(atomic.map(c=>c.claim_id));atomicTotal=atomic.length;
+    currentPhase='synthesis';synthesisStatus='running';
+    const atomic=[...claims.values()];atomicIds=new Set(atomic.map(c=>c.claim_id));atomicTotal=atomic.length;
     if(!atomic.length)synthesisStatus='no_evidence';
     else {
       const groups=new Map();
@@ -646,22 +722,24 @@ export async function generateStructuredProfiles(parsed, options={}) {
       synthesisGroups=jobs.length;
       for(const [i,job]of jobs.entries()) {
         onProgress?.(`正在按人物与主题归纳 ${i+1}/${jobs.length} 组 · 全部原子事实保留在证据账本中`,{coverage:snapshot().coverage,phase:'synthesis'});
-        await synthesizePage(job.page,job.focus,batches.length+i);
+        if(await synthesizePage(job.page,job.focus,batches.length+i))synthesisDone++;
+        onPartial?.(snapshot());
       }
       // A second level combines new cross-topic observations; atomic facts are never replaced or dropped.
       const derived=[...claims.values()].filter(c=>!atomicIds.has(c.claim_id)&&['personality','behavior','value','relationship','perception','change'].includes(c.category));
       if(derived.length>1) {
         const focus='第二层跨主题归纳：只整合已有证据支持的变化、行为与互动，保留每个人的边界，不推断诊断或关系分数。';
         const {pages,omitted}=candidatePages(derived,source,names,'synthesis',focus);synthesisOmitted+=omitted.length;synthesisGroups+=pages.length;
-        for(const [i,page]of pages.entries())await synthesizePage(page,focus,batches.length+jobs.length+i);
+        for(const [i,page]of pages.entries()){onProgress?.('正在进行最终跨主题复核…',{coverage:snapshot().coverage,phase:'synthesis'});if(await synthesizePage(page,focus,batches.length+jobs.length+i))synthesisDone++;onPartial?.(snapshot());}
       }
       // Count original facts considered; derived claims do not inflate atomic coverage.
       for(const id of [...considered])if(!atomicIds.has(id))considered.delete(id);
       synthesisStatus=synthesisOmitted?'partial':'complete';
     }
-    aborted(signal);const result=snapshot();onPartial?.(result);return result;
+    aborted(signal);runState='done';currentPhase='done';if(['complete','no_evidence'].includes(synthesisStatus))interimTopics=[];const result=snapshot();onPartial?.(result);return result;
   } catch(e) {
-    if(synthesisStatus==='pending'&&completedOriginal.size===batches.length)synthesisStatus='failed';
+    runState='interrupted';
+    if(currentPhase==='synthesis'||completedOriginal.size===batches.length)synthesisStatus='failed';
     if(completed.length||claims.size)e.partialReport=snapshot();e.completed_batches=completedOriginal.size;throw e;
   }
 }
