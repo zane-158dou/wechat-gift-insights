@@ -1,4 +1,5 @@
 /** Evidence-backed portraits. Nothing is persisted without an explicit checkpoint export. */
+import {reportHeading,synthesisLine,auditLine,rejectionLine,coverageWarning} from './profile-status.mjs';
 export const PROFILE_SCHEMA_VERSION = '2';
 export const PROFILE_PROMPT_VERSION = 'structured-1.0.0';
 export const PROFILE_CATEGORIES = Object.freeze(['like','want','owns','avoid','gift_style','personality','behavior','value','change','perception','relationship']);
@@ -796,10 +797,9 @@ const titles={like:'兴趣与喜好',want:'愿望与需求',owns:'已有物品',
 const literal=value=>String(value??'').replace(/[\\`*_{}\[\]<>]/gu,'\\$&');
 export function structuredMarkdown(report) {
   const c=report.coverage;
-  const lines=['# 拾礼 · 双方人物画像','',`生成时间：${report.generated_at}`,`数据范围：${c.date_start||'日期未知'} 至 ${c.date_end||'日期未知'}`,
+  const lines=['# 拾礼 · 双方人物画像','',`报告状态：${reportHeading(c)}`,'',`生成时间：${report.generated_at}`,`数据范围：${c.date_start||'日期未知'} 至 ${c.date_end||'日期未知'}`,
     `已处理 ${c.processed_complete_messages ?? c.processed}/${c.eligible} 条可读文字；原始消息 ${c.total} 条；${c.complete?'完整读取':'部分范围，不能视作全部聊天结论'}。`,
-    `跨日期归纳：${c.synthesis_status}；核对 ${c.synthesis_source_count||0} 条来源消息；归纳 ${c.synthesis_claims_considered??'未知'}/${c.synthesis_claims_total??'未知'} 条原子事实。`,
-    `语义复核：${c.audit_status??'旧版未记录'}；模型复核 ${c.audited_claims??0} 条候选，排除 ${c.rejected_by_audit??0} 条。`,
+    synthesisLine(c),auditLine(c),rejectionLine(c),coverageWarning(c),
     '原话、编号与说话人经过核对；语义分类、性格倾向及关系解读仍是模型判断。',''];
   if(report.checkpoint_restored)lines.push('部分结果来自导入的分析进度；已重新核对当前聊天来源，未重新调用模型复核这些步骤。','');
   if(report.engine==='demo')lines.splice(2,0,'**虚构画像演示：未调用模型，不代表对你上传聊天的分析。**','');
@@ -835,6 +835,7 @@ export function structuredMarkdown(report) {
   for(const claim of report.relationship)writeClaim(claim);
   lines.push('## 双向认知','');if(!report.perceptions.length)lines.push('没有足够原文支持一方对另一方的具体评价。','');
   for(const claim of report.perceptions){lines.push(`### ${literal(report.profiles[claim.side].name)}眼中的${literal(report.profiles[claim.subject_side].name)}`,'');writeClaim(claim);}
+  if(report.interim_topics?.length){lines.push('## 阶段主题汇总（待最终复核）','仅为已复核事实的时间整理，不用于自动选礼。','');for(const t of report.interim_topics)lines.push(`### ${literal(report.profiles[t.side]?.name)} · ${literal(t.topic)}`,`${t.claims_count} 条 · ${literal(t.first_date)} 至 ${literal(t.last_date)}`,`较早：${literal(t.first_statement)}`,`较近：${literal(t.last_statement)}`,'');}
   if(report.usage)lines.push('## 本轮模型用量','',`请求 ${report.usage.requests??0} 次；复用 ${report.usage.cached_requests??0} 个已完成请求；供应商返回输入 ${report.usage.input_tokens??0} tokens、输出 ${report.usage.output_tokens??0} tokens。失败请求可能无法返回用量，费用以供应商账单为准。`);
   return lines.join('\n');
 }

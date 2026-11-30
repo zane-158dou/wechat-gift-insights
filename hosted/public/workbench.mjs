@@ -184,6 +184,8 @@ function showReports(){
     const demo=node('div','虚构演示 · 未调用模型 · 不代表上传聊天的结果');demo.className='demo-banner';$('report-coverage').prepend(demo);
   }
   $('report-coverage').hidden=false;$('report-exports').hidden=false;$('to-gifts').hidden=false;
+  const final=structured.engine==='demo'||structured.coverage.complete===true;
+  message('export-profile-md',final?'下载报告 .md':'下载当前阶段报告 .md');message('to-gifts',final?'确认线索，去选礼物':'基于当前线索选礼（非全文最终报告）');
   message('memory-note',structured.engine==='demo'?'演示数据仅用于体验':structured.memory_used?'本次使用 Honcho 辅助线索；全部结论仍需当前聊天证据支持。':'本次使用聊天原文生成画像。');
 }
 function exportObject(){return reportJSON(structured,{userNote:$('context-note').value.trim()});}
@@ -203,12 +205,12 @@ async function generate(){
     currentPlan=await planStructuredAnalysis(parsed,analysisOptions());
     await preflight(controller.signal);
     structured=await generateStructuredProfiles(parsed,{...settings,consent:$('remote-consent').checked,signal:controller.signal,scope:$('profile-scope').value,checkpoint:reportCheckpoint,memory,
-      onProgress:(text,detail)=>{message('run-status',text);const c=detail?.coverage;if(c&&c.total_batches){$('run-progress').max=c.total_batches;$('run-progress').value=c.batches||0;}refreshCheckpoint();},
+      onProgress:(text,detail)=>{message('run-status',text);const c=detail?.coverage,bar=$('run-progress');if(detail?.phase==='synthesis'&&c?.synthesis_groups){bar.max=c.synthesis_groups;bar.value=c.synthesis_completed_groups||0;bar.setAttribute('aria-label','最终归纳任务组进度');}else if(detail?.phase==='audit'){bar.removeAttribute('value');bar.setAttribute('aria-label','当前语义复核');}else if(c&&c.total_batches){bar.max=c.total_batches;bar.value=c.batches||0;bar.setAttribute('aria-label','已完成提取及复核的批次进度');}refreshCheckpoint();},
       onPartial:report=>{structured=report;if(Date.now()-lastPartialRender>1500){showReports();lastPartialRender=Date.now();}refreshCheckpoint();}
     });
     showReports();$('reports-title').focus();
     const c=structured.coverage;
-    message('run-status',c.complete&&c.processed>=c.eligible?'双方结构化画像已生成，已完成全部可分析文字。请展开原话核对，再选择送礼线索。':'已生成本次选读的阶段画像。可切换「完整分析」继续扩大覆盖范围。');
+    message('run-status',c.complete&&c.processed>=c.eligible?'双方结构化画像已生成，已完成全部可分析文字。请展开原话核对，再选择送礼线索。':c.report_state==='sampled'?'本次选读报告已完成，并非全文报告；可切换「完整分析」继续。':'本轮已结束，但证据或归纳存在限制，请查看报告状态及排除原因。');
   }catch(e){
     if(e.partialReport){structured=e.partialReport;showReports();}
     message('run-status',(controller.signal.aborted?'已取消。':'本轮尚未全部完成。')+(reportCheckpoint.length?'成功步骤保留在本页，可下载进度或再次点击生成继续。':'导入的聊天仍在本页，可以重试。'));
