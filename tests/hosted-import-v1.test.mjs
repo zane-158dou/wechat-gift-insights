@@ -1,12 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {importChat,rebuildStandardChat,IMPORT_LIMITS} from '../hosted/public/chat-import.mjs';
 import {importChatInWorker} from '../hosted/public/import-client.mjs';
 
 const file=(doc,name='chat.json')=>new File([typeof doc==='string'?doc:JSON.stringify(doc)],name);
 const chatlab=(messages,extra={})=>({chatlab:{version:'0.0.2',generator:'WeFlow'},meta:{type:'private',platform:'wechat',ownerId:'mine'},members:[{platformId:'peer',accountName:'乙'},{platformId:'mine',accountName:'甲'}],messages,...extra});
 const row=(sender,content,type=0,extra={})=>({sender,content,type,timestamp:1738713600,...extra});
+
+test('private import validation counts both discarded records and retained non-text rows',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'shili-import-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'fixture.json');
+  const validator=fileURLToPath(new URL('../eval/validate-import-sample.mjs',import.meta.url));
+  const samples=[
+    {data:chatlab([row('mine','虚构的校验文本'),row('peer','ok'),row('peer','[图片]',1),row('SYSTEM','通知',80)]),
+      retained:2,retainedNonText:0,droppedNonText:1},
+    {data:[{role:'user',content:'虚构的校验文本'},{role:'assistant',content:'ok'},{role:'assistant',type:34,content:'voice'},{role:'system',content:'通知'}],
+      retained:3,retainedNonText:1,droppedNonText:0}
+  ];
+  for(const sample of samples){
+    await writeFile(path,JSON.stringify(sample.data));
+    const output=execFileSync(process.execPath,[validator,path],{encoding:'utf8'});
+    assert.doesNotMatch(output,/虚构的校验文本/);
+    const stats=JSON.parse(output);
+    assert.equal(stats.source_messages,4);
+    assert.equal(stats.retained_messages,sample.retained);
+    assert.equal(stats.eligible_messages,2);
+    assert.equal(stats.omitted_messages,4-sample.retained);
+    assert.equal(stats.omitted_by_reason.system,1);
+    assert.equal(stats.omitted_by_reason.non_text,sample.droppedNonText);
+    assert.equal(stats.retained_non_text,sample.retainedNonText);
+    assert.equal(stats.excluded_media,1);
+    assert.equal(stats.network_requests,0);
+  }
+});
 
 test('ChatLab distinguishes its TEXT=0 from IMAGE=1 and preserves platform identities and replies',async()=>{
   const raw=JSON.stringify(chatlab([

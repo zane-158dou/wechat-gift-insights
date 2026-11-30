@@ -4,7 +4,7 @@ import {hasModelResultShape} from './model-json-schemas.mjs';
 import {reportInput, reportProviderInput, reportProviderOutput} from './public/chat-reports.mjs';
 import {PROFILE_SYSTEM, profileInput, profileOutput, PROFILE_AUDIT_SYSTEM, profileAuditInput, profileAuditOutput} from './public/structured-profiles.mjs';
 import {handleHonchoRequest, HonchoError, validateHonchoBaseURL} from './honcho.mjs';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 export const PROVIDERS = Object.freeze({
   qwen: {id:'qwen',name:'通义千问 · 北京',default_model:'qwen-plus',url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'},
   deepseek: {id:'deepseek',name:'DeepSeek',default_model:'deepseek-flash',url:'https://api.deepseek.com/chat/completions'},
@@ -137,12 +137,19 @@ function safeUsage(value){
   return Object.fromEntries(Object.entries(value||{}).filter(([k,v])=>['prompt_tokens','completion_tokens','total_tokens','prompt_cache_hit_tokens','prompt_cache_miss_tokens'].includes(k)&&Number.isSafeInteger(v)&&v>=0));
 }
 
-async function upstreamFailure(response,signal){
+async function upstreamFailure(response,signal,provider){
+  // An authentication diagnosis needs only the HTTP status. Discard the private response body.
+  if(response.status===401||response.status===403){
+    await response.body?.cancel().catch(()=>{});
+    const reason=response.status===401
+      ? '密钥认证失败。请核对服务商并重新填写其签发的完整 API 密钥。'
+      : '服务商拒绝访问。请核对账户的模型权限和访问限制。';
+    return Object.assign(new AppError(`${provider.name} 返回 HTTP ${response.status}，${reason}`,502,'MODEL_AUTH',false,'provider'),{providerStatus:response.status});
+  }
   let detail={};
   try{detail=await boundedJSON(response,8192,signal);}catch{await response.body?.cancel().catch(()=>{});}
   // Inspect only to classify. Never echo provider messages, headers or credentials.
   const hint=String(detail?.error?.code||'')+' '+String(detail?.error?.type||'')+' '+String(detail?.error?.message||'');
-  if([401,403].includes(response.status))return new AppError('模型供应商拒绝了密钥或该模型权限。请核对服务商与密钥。',502,'MODEL_AUTH',false,'provider');
   if(response.status===402||/insufficient[_ ](?:quota|balance)|balance[_ ](?:not[_ ]enough|insufficient)|credit[_ ]balance/i.test(hint))return new AppError('模型账户余额或额度不足。成功片段已保留，充值后可以继续。',429,'MODEL_QUOTA',false,'quota');
   if(response.status===429){
     const raw=response.headers.get('retry-after'),seconds=raw&&/^\d+$/.test(raw)?Number(raw):raw?Math.ceil((Date.parse(raw)-Date.now())/1000):5;
@@ -263,7 +270,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
             await response.body?.cancel().catch(()=>{});
             throw new AppError('模型接口返回了重定向，站点已停止转发。',502,'MODEL_PROVIDER_REDIRECT',false,'provider');
           }
-          if(!response.ok)throw await upstreamFailure(response,timeout.signal);
+          if(!response.ok)throw await upstreamFailure(response,timeout.signal,provider);
           let output;
           try{output=await boundedJSON(response,128*1024,timeout.signal);}
           catch{
@@ -302,7 +309,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
       return new Response(request.method==='HEAD'?null:body,{headers:{...HEADERS,'content-type':asset.type,'cache-control':path.endsWith('.html')||path==='/'?'no-store':'no-cache'}});
     }catch(error){
       const known=error instanceof AppError,retryAfter=known&&Number.isFinite(error.retryAfterSeconds)?Math.max(1,Math.ceil(error.retryAfterSeconds)):null;
-      return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});
+      return json({error:known?error.message:'服务暂时不可用，请稍后重试。',...(known&&error.code?{code:error.code,retryable:error.retryable,phase:error.phase}:{}),...(known&&error.providerStatus?{provider_status:error.providerStatus}:{}),...(retryAfter?{retry_after_seconds:retryAfter}:{})},known?error.status:500,retryAfter?{'retry-after':String(retryAfter)}:{});
     }
   }};
 }

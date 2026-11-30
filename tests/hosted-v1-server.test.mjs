@@ -45,6 +45,7 @@ test('provider errors distinguish throttle, balance, authentication, context and
     [429,{code:'insufficient_quota'},'MODEL_QUOTA',false],
     [402,{code:'balance'},'MODEL_QUOTA',false],
     [401,{code:'invalid_key'},'MODEL_AUTH',false],
+    [403,{code:'forbidden'},'MODEL_AUTH',false],
     [400,{code:'context_length_exceeded'},'MODEL_INPUT_TOO_LARGE',true],
     [400,{code:'invalid_model'},'MODEL_CONFIG',false],
     [503,{code:'unavailable'},'MODEL_PROVIDER_ERROR',true],
@@ -53,6 +54,11 @@ test('provider errors distinguish throttle, balance, authentication, context and
     const app=createApp({fetchImpl:async()=>Response.json({error:{...error,message:'private debug secret'}},{status,headers:{'retry-after':'3'}})});
     const response=await app.fetch(request('/api/models/report-profile',input)),body=await response.json();
     assert.equal(body.code,code);assert.equal(body.retryable,retryable);assert.doesNotMatch(JSON.stringify(body),/private debug|fictional-session/);
+    if(code==='MODEL_AUTH'){
+      assert.equal(body.provider_status,status);
+      assert.ok(body.error.includes(`DeepSeek 返回 HTTP ${status}`));
+      assert.match(body.error,status===401?/密钥认证失败/:/拒绝访问/);
+    }
     if(code==='MODEL_RATE_LIMIT'){assert.equal(body.retry_after_seconds,3);assert.equal(response.headers.get('retry-after'),'3');}
   }
 });
