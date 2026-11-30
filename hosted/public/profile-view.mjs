@@ -65,11 +65,25 @@ function section(report, category, claims, empty) {
   head.append(node('h4',categoryLabels[category]),node('span',String(claims.length),'profile-count'));
   group.append(head);
   if(!claims.length)group.append(node('p',empty||'当前已读聊天中证据不足，暂不作判断。','profile-empty'));
-  for(const claim of claims.slice(0,12))group.append(finding(report,claim));
-  if(claims.length>12){
-    const more=node('details',null,'profile-more');more.append(node('summary',`展开其余 ${claims.length-12} 条`));
+  // Group evidence-sharing variants without deleting or declaring them equivalent.
+  const byEvidence=new Map();
+  for(const claim of claims){
+    const ids=items=>[...new Set(list(items).map(e=>e.id))].sort((a,b)=>a-b);
+    const key=JSON.stringify([claim.side,claim.category,claim.subject_side,claim.gift_label,ids(claim.evidence),ids(claim.counter_evidence)]);
+    if(!byEvidence.has(key))byEvidence.set(key,[]);
+    byEvidence.get(key).push(claim);
+  }
+  const bundles=[...byEvidence.values()];
+  const renderBundle=bundle=>{
+    const wrap=node('div');wrap.append(finding(report,bundle[0]));
+    if(bundle.length>1){const variants=node('details',null,'profile-evidence');variants.append(node('summary','展开同一证据的其他 '+(bundle.length-1)+' 条表述（保留差异）'));for(const c of bundle.slice(1))variants.append(finding(report,c));wrap.append(variants);}
+    return wrap;
+  };
+  for(const bundle of bundles.slice(0,12))group.append(renderBundle(bundle));
+  if(bundles.length>12){
+    const more=node('details',null,'profile-more');more.append(node('summary',`展开其余 ${bundles.length-12} 个证据组`));
     let shown=12;const content=node('div'),next=node('button','继续显示 12 条','button secondary small');next.type='button';
-    const append=()=>{for(const claim of claims.slice(shown,shown+12))content.append(finding(report,claim));shown=Math.min(shown+12,claims.length);next.hidden=shown>=claims.length;};
+    const append=()=>{for(const bundle of bundles.slice(shown,shown+12))content.append(renderBundle(bundle));shown=Math.min(shown+12,bundles.length);next.hidden=shown>=bundles.length;};
     more.addEventListener('toggle',()=>{if(more.open&&shown===12)append();});next.onclick=append;more.append(content,next);
     group.append(more);
   }
@@ -93,6 +107,7 @@ export function renderStructuredReport(report, {cards,shared,coverage,userNote='
     coverage.append(node('p',`本轮供应商已返回的用量：模型请求 ${u.requests} 次 · 输入 ${Number(u.input_tokens||0).toLocaleString('zh-CN')} tokens · 输出 ${Number(u.output_tokens||0).toLocaleString('zh-CN')} tokens${u.cached_requests?` · 复用 ${u.cached_requests} 个已完成结果`:''}${u.split_batches?` · 自动拆分 ${u.split_batches} 次`:''}。`,'field-hint'));
     if(u.deduplicated_candidates||u.reused_audit_candidates)coverage.append(node('p',`精确候选去重 ${u.deduplicated_candidates||0} 条 · 复用候选复核 ${u.reused_audit_candidates||0} 条。`,'field-hint'));
     if(u.requests_by_phase)coverage.append(node('p',`本轮提取 ${u.requests_by_phase.extract||0} 次 · 复核 ${u.requests_by_phase.audit||0} 次 · 归纳 ${u.requests_by_phase.synthesis||0} 次 · 失败 ${u.failed_requests||0} 次。`,'field-hint'));
+    if(u.budget&&(u.budget.max_requests!=null||u.budget.max_tokens!=null))coverage.append(node('p','本轮预算：请求 '+u.requests+' / '+(u.budget.max_requests??'不限')+'；Token 控制已记 '+Number(u.budget.charged_tokens||0).toLocaleString('zh-CN')+' / '+(u.budget.max_tokens?.toLocaleString('zh-CN')??'不限')+'，进行中预留 '+Number(u.budget.reserved_tokens||0).toLocaleString('zh-CN')+'（非账单）。','field-hint'));
     if(u.unknown_usage_requests)coverage.append(node('p',`${u.unknown_usage_requests} 次请求缺少完整用量，费用以供应商账单为准。`,'field-hint'));
     else if(u.note)coverage.append(node('p',u.note,'field-hint'));
   }
