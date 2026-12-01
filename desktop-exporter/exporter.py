@@ -24,13 +24,45 @@ MAX_MEMBER = 128 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 MAX_RESPONSE = 16 * 1024 * 1024
 FIELDS = ("message_id", "conversation_id", "conversation_name", "is_group", "account_id", "sender_id", "sender", "is_self", "timestamp", "timestamp_unix", "type", "content", "voice_transcript", "source_message_id", "reply_to_server_id", "quoted_content", "source_file", "source_row")
+# Content options chosen by the user in the export settings step. All default to included.
+DEFAULT_OPTIONS = {"include_quotes": True, "include_voice_transcripts": True, "include_non_text": True}
+TEXT_TYPES = ("text", "chat", "message", "1")
+SYSTEM_TYPES = ("system", "10000", "10002")
+
 
 class ExportError(Exception):
     pass
 
+
+class ExportCancelled(ExportError):
+    """The user cancelled. No partial result is ever published."""
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise ExportCancelled("Export cancelled. No partial result was published.")
+
+
+def _emit(progress, stage, message, processed=None, total=None):
+    """Structured progress event: stage, human message, processed count, total (None if unknown)."""
+    if progress is not None:
+        progress({"stage": stage, "message": message, "processed": processed, "total": total})
+
+
+def _sleep_cancellable(seconds, cancel):
+    until = time.monotonic() + seconds
+    while True:
+        _check_cancel(cancel)
+        left = until - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.1, left))
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
 
 class LocalAPI:
     """Only calls the user's running, authorized upstream localhost API."""
@@ -76,7 +108,8 @@ class LocalAPI:
         data = self.request("/api/chat/exports/targets?" + query)
         return [{"id": str(t["username"]), "name": str(t.get("displayName") or t.get("name") or t["username"]), "group": bool(t.get("isGroup"))} for t in data.get("targets", []) if isinstance(t, dict) and t.get("username") and not t.get("isHidden")]
 
-    def export_zip(self, account, usernames, target, start=None, end=None, transcribe=False, progress=lambda _: None, deadline=900):
+    def export_zip(self, account, usernames, target, start=None, end=None, transcribe=False, progress=None, deadline=900, cancel=None):
+        _check_cancel(cancel)
         if not account or not usernames:
             raise ExportError("Choose an authorized account and at least one conversation.")
         if start is not None and end is not None and start > end:
@@ -88,25 +121,30 @@ class LocalAPI:
         if not export_id or len(export_id) > 160:
             raise ExportError("Upstream did not return a valid export ID.")
         path = "/api/chat/exports/" + urllib.parse.quote(export_id, safe="")
-        until = time.monotonic() + deadline
-        while True:
-            status = str(job.get("status", "")).lower()
-            p = job.get("progress") or {}
-            progress(f"Upstream: {status}; conversations {p.get('conversationsDone', 0)}/{p.get('conversationsTotal', '?')}")
-            if status == "done" and job.get("zipReady"):
-                break
-            if status in ("error", "failed", "cancelled", "canceled"):
-                raise ExportError(f"Upstream export ended with status {status}. Inspect its task log.")
-            if time.monotonic() >= until:
-                raise ExportError("Export polling timed out. Inspect the task in the upstream app and import its ZIP manually.")
-            time.sleep(0.6)
-            job = self.request(path).get("job", {})
         target = Path(target)
         tmp = target.with_suffix(".partial")
         size = 0
         try:
+            until = time.monotonic() + deadline
+            while True:
+                _check_cancel(cancel)
+                status = str(job.get("status", "")).lower()
+                p = job.get("progress") or {}
+                done = p.get("conversationsDone", 0)
+                total = p.get("conversationsTotal")
+                _emit(progress, "fetch", f"Upstream: {status}; conversations {done}/{total if total is not None else '?'}", done, total)
+                if status == "done" and job.get("zipReady"):
+                    break
+                if status in ("error", "failed", "cancelled", "canceled"):
+                    raise ExportError(f"Upstream export ended with status {status}. Inspect its task log.")
+                if time.monotonic() >= until:
+                    raise ExportError("Export polling timed out. Inspect the task in the upstream app and import its ZIP manually.")
+                _sleep_cancellable(0.6, cancel)
+                job = self.request(path).get("job", {})
+            _emit(progress, "download", "Downloading archive from the local service", 0, None)
             with self._open(path + "/download", timeout=90) as response, tmp.open("wb") as out:
                 while True:
+                    _check_cancel(cancel)
                     data = response.read(1024 * 1024)
                     if not data:
                         break
@@ -117,6 +155,9 @@ class LocalAPI:
             if not zipfile.is_zipfile(tmp):
                 raise ExportError("Upstream returned an invalid or unsupported archive.")
             tmp.replace(target)
+        except ExportCancelled:
+            # The upstream job was already started; this tool cannot stop it (no documented cancel endpoint).
+            raise ExportCancelled("Cancelled locally. The upstream WeChatDataAnalysis task may still be running; check it there. No partial file was kept.") from None
         finally:
             tmp.unlink(missing_ok=True)
         return target
@@ -300,8 +341,45 @@ def safe_csv_value(v):
     return v
 
 
+def is_text_like(row):
+    typ = row["type"].lower()
+    return typ in TEXT_TYPES or (typ == "voice" and bool(row["voice_transcript"].strip()))
 
-def write_shili_chats(db, stage):
+
+def analysis_text(row):
+    """Text that may enter analysis as evidence, or None. Placeholders and system rows are never evidence."""
+    typ = row["type"].lower()
+    if typ in SYSTEM_TYPES:
+        return None
+    if typ == "voice" and row["voice_transcript"].strip():
+        return row["voice_transcript"]
+    if typ in TEXT_TYPES and row["content"].strip():
+        return row["content"]
+    return None
+
+
+def normalize_options(options):
+    opts = dict(DEFAULT_OPTIONS)
+    for key, value in (options or {}).items():
+        if key not in DEFAULT_OPTIONS:
+            raise ExportError(f"Unknown export option: {key}")
+        opts[key] = bool(value)
+    return opts
+
+
+def apply_options(row, opts):
+    """Apply the user's content options. Returns None when the row is excluded."""
+    if not opts["include_quotes"]:
+        row["quoted_content"] = ""
+        row["reply_to_server_id"] = ""
+    if not opts["include_voice_transcripts"]:
+        row["voice_transcript"] = ""
+    if not opts["include_non_text"] and not is_text_like(row):
+        return None
+    return row
+
+
+def write_shili_chats(db, stage, progress=None, cancel=None):
     """Generate separate private-chat files matching the documented Memobase contract.
 
     Never infer A/B, never put group chats into a dual-person profile, and never
@@ -315,16 +393,17 @@ def write_shili_chats(db, stage):
             result.append({**item, "status": "skipped", "reason": "over_60000_source_rows"}); continue
         dest.mkdir(exist_ok=True)
         path = dest / (key + ".json")
-        roles = {}; role_senders = {}; emitted = 0; skipped = 0; error = ""; known_private = False
+        roles = {}; role_senders = {}; role_alias = {}; emitted = 0; skipped = 0; error = ""; known_private = False
         with path.open("w", encoding="utf-8", newline="\n") as out:
             out.write('{"blob_type":"chat","blob_data":{"messages":[\n')
             for ordinal, (payload,) in enumerate(db.execute("SELECT payload FROM records WHERE conv_key=? ORDER BY seq", (key,)), 1):
+                _check_cancel(cancel)
                 row = json.loads(payload)
                 if row["is_group"] is True: error = "group_chat"; break
                 known_private |= row["is_group"] is False
                 item["conversation_name"] = row["conversation_name"]
                 typ = row["type"].lower()
-                if typ in ("system", "10000", "10002"): skipped += 1; continue
+                if typ in SYSTEM_TYPES: skipped += 1; continue
                 content = row["voice_transcript"] if typ == "voice" and row["voice_transcript"] else row["content"]
                 if not content.strip(): skipped += 1; continue
                 if row["is_self"] is None or not (row["sender_id"] or row["sender"]): error = "unverified_sender_direction"; break
@@ -332,6 +411,7 @@ def write_shili_chats(db, stage):
                 role = "user" if row["is_self"] else "assistant"
                 if (identity in roles and roles[identity] != role) or (role in role_senders and role_senders[role] != identity): error = "sender_conflict_or_multiple_senders"; break
                 roles[identity] = role; role_senders[role] = identity
+                role_alias.setdefault(role, row["sender"] or identity)
                 # Limit is measured in UTF-16 code units in the existing web importer.
                 if len(content.encode("utf-16-le")) // 2 > 256000: error = "message_over_shili_limit"; break
                 record = {"role": role, "content": content, "alias": row["sender"] or identity, "sender_id": identity, "source_row": ordinal}
@@ -339,7 +419,7 @@ def write_shili_chats(db, stage):
                 if row["source_message_id"]: record["serverId"] = row["source_message_id"]
                 if row["reply_to_server_id"]: record["replyToServerId"] = row["reply_to_server_id"]
                 if row["quoted_content"]: record["quotedContent"] = row["quoted_content"]
-                if typ not in ("text", "chat", "message", "1") and not (typ == "voice" and row["voice_transcript"]): record["type"] = "non_text"
+                if typ not in TEXT_TYPES and not (typ == "voice" and row["voice_transcript"]): record["type"] = "non_text"
                 out.write((",\n" if emitted else "") + json.dumps(record, ensure_ascii=False, separators=(",", ":")))
                 emitted += 1
             out.write("\n]}}\n")
@@ -349,13 +429,21 @@ def write_shili_chats(db, stage):
         if error:
             path.unlink(missing_ok=True); result.append({**item, "status": "skipped", "reason": error})
         else:
-            result.append({**item, "status": "ready", "file": str(path.relative_to(stage)).replace(os.sep, "/"), "rows": emitted, "omitted_system_or_empty": skipped, "sha256": sha256_file(path)})
+            _emit(progress, "private", f"Compatibility file ready: {item.get('conversation_name', key)}", emitted, None)
+            result.append({**item, "status": "ready", "file": str(path.relative_to(stage)).replace(os.sep, "/"), "rows": emitted, "omitted_system_or_empty": skipped, "parties": {"user": role_alias.get("user"), "assistant": role_alias.get("assistant")}, "sha256": sha256_file(path)})
     return result
 
 
-def convert(paths, output, progress=lambda _: None):
+def convert(paths, output, progress=None, cancel=None, options=None):
+    """Convert authorized exports into standard outputs, atomically.
+
+    progress: optional callable receiving {"stage", "message", "processed", "total"}.
+    cancel: optional object with is_set() (e.g. threading.Event); raises ExportCancelled.
+    options: optional dict of include_quotes / include_voice_transcripts / include_non_text.
+    """
     paths = [Path(p) for p in paths]
     if not paths: raise ExportError("Choose at least one authorized export file.")
+    opts = normalize_options(options)
     output = Path(output).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     token = dt.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
@@ -365,55 +453,99 @@ def convert(paths, output, progress=lambda _: None):
     try:
         db = sqlite3.connect(stage / "staging.sqlite3")
         db.execute("CREATE TABLE records (message_id TEXT PRIMARY KEY, seq INTEGER, epoch REAL, conv_key TEXT, payload TEXT)")
-        read = kept = duplicate = unknown_sender = unknown_direction = unknown_time = 0
+        read = kept = duplicate = excluded = unknown_sender = unknown_direction = unknown_time = 0
         sources = []
-        for path in paths:
+        for index, path in enumerate(paths, 1):
+            _check_cancel(cancel)
+            _emit(progress, "read", f"Reading file {index}/{len(paths)}: {path.name}", read, None)
             digest = sha256_file(path)
             sources.append({"file": path.name, "sha256": digest, "size_bytes": path.stat().st_size})
-            for row in read_rows(path, digest):
-                read += 1
-                payload = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
-                conv_key = hashlib.sha256(json.dumps([row["account_id"], row["conversation_id"]], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
-                cursor = db.execute("INSERT OR IGNORE INTO records VALUES (?, ?, ?, ?, ?)", (row["message_id"], read, row["timestamp_unix"], conv_key, payload))
-                if cursor.rowcount:
-                    kept += 1
-                    unknown_sender += not bool(row["sender"] or row["sender_id"])
-                    unknown_direction += row["is_self"] is None
-                    unknown_time += row["timestamp_unix"] is None
-                else: duplicate += 1
-                if read % 1000 == 0:
-                    db.commit()
-                    progress(f"Parsed {read:,} messages; retained {kept:,}.")
+            rows = read_rows(path, digest)
+            try:
+                for row in rows:
+                    _check_cancel(cancel)
+                    read += 1
+                    row = apply_options(row, opts)
+                    if row is None:
+                        excluded += 1
+                    else:
+                        payload = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+                        conv_key = hashlib.sha256(json.dumps([row["account_id"], row["conversation_id"]], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+                        cursor = db.execute("INSERT OR IGNORE INTO records VALUES (?, ?, ?, ?, ?)", (row["message_id"], read, row["timestamp_unix"], conv_key, payload))
+                        if cursor.rowcount:
+                            kept += 1
+                            unknown_sender += not bool(row["sender"] or row["sender_id"])
+                            unknown_direction += row["is_self"] is None
+                            unknown_time += row["timestamp_unix"] is None
+                        else:
+                            duplicate += 1
+                    if read % 1000 == 0:
+                        db.commit()
+                        _emit(progress, "parse", f"Parsed {read:,} messages; retained {kept:,}.", read, None)
+            finally:
+                rows.close()
         db.commit()
-        if not kept: raise ExportError("No messages were exported.")
-        convs, types = {}, {}
+        if not kept:
+            if excluded:
+                raise ExportError("All messages were excluded by the selected content options.")
+            raise ExportError("No messages were exported.")
+        convs, conv_names, types, participants = {}, {}, {}, {}
+        analyzable = system_or_empty = 0
+        min_ts = max_ts = None
+        _emit(progress, "write", "Writing standard outputs", 0, kept)
         # Source order is retained rather than inventing time ordering for unknown timestamps.
         with (stage / "messages.jsonl").open("w", encoding="utf-8", newline="\n") as jl, (stage / "messages.json").open("w", encoding="utf-8", newline="\n") as jf, (stage / "messages.csv").open("w", encoding="utf-8-sig", newline="") as cf:
             writer = csv.DictWriter(cf, fieldnames=FIELDS)
             writer.writeheader()
             jf.write('{"schemaVersion":"shili.chat.v1","messages":[\n')
             for i, (payload,) in enumerate(db.execute("SELECT payload FROM records ORDER BY seq")):
+                _check_cancel(cancel)
                 row = json.loads(payload)
                 jl.write(payload + "\n")
                 jf.write((",\n" if i else "") + payload)
                 writer.writerow({k: safe_csv_value(row[k]) for k in FIELDS})
                 conv_key = (row["account_id"], row["conversation_id"])
                 convs[conv_key] = convs.get(conv_key, 0) + 1
+                conv_names.setdefault(conv_key, row["conversation_name"])
                 types[row["type"]] = types.get(row["type"], 0) + 1
+                person_key = (row["sender_id"] or row["sender"], row["is_self"])
+                person = participants.setdefault(person_key, {"name": row["sender"] or row["sender_id"], "is_self": row["is_self"], "messages": 0})
+                person["messages"] += 1
+                if row["timestamp_unix"] is not None:
+                    if min_ts is None or row["timestamp_unix"] < min_ts[0]: min_ts = (row["timestamp_unix"], row["timestamp"])
+                    if max_ts is None or row["timestamp_unix"] > max_ts[0]: max_ts = (row["timestamp_unix"], row["timestamp"])
+                if analysis_text(row) is not None: analyzable += 1
+                if row["type"].lower() in SYSTEM_TYPES or (not row["content"].strip() and not row["voice_transcript"].strip()): system_or_empty += 1
+                if i and i % 5000 == 0:
+                    _emit(progress, "write", f"Wrote {i:,} of {kept:,} messages", i, kept)
             jf.write("\n]}\n")
-        compatibility = write_shili_chats(db, stage)
+        compatibility = write_shili_chats(db, stage, progress, cancel)
         db.close(); db = None
         (stage / "staging.sqlite3").unlink()
-        manifest = {"version": VERSION, "schema": "shili.chat.v1", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "sources": sources, "input_rows": read, "exported_rows": kept, "exact_duplicate_rows": duplicate, "unknown_sender": unknown_sender, "unknown_is_self": unknown_direction, "unknown_absolute_time": unknown_time, "conversation_count": len(convs), "message_type_counts": types, "shili_private_chat_files": compatibility, "outputs": {n: {"sha256": sha256_file(stage/n), "bytes": (stage/n).stat().st_size} for n in ("messages.jsonl", "messages.json", "messages.csv")}, "notes": ["Source order retained; timestamps without timezone are not assumed to be UTC.", "No image or audio content downloaded by this exporter; text transcript included when provided.", "CSV formula-like cells are escaped; JSON/JSONL preserve content."]}
+        ranked = sorted(participants.values(), key=lambda p: -p["messages"])
+        summary = {
+            "conversations": [{"account_id": k[0], "conversation_id": k[1], "name": conv_names[k], "messages": convs[k]} for k in convs],
+            "participants": ranked[:50],
+            "participant_count": len(participants),
+            "date_range": {"start": min_ts[1] if min_ts else None, "end": max_ts[1] if max_ts else None},
+            "analyzable_text_count": analyzable,
+            "system_or_empty_count": system_or_empty,
+            "missing": {"unknown_sender": unknown_sender, "unknown_is_self": unknown_direction, "unknown_absolute_time": unknown_time, "excluded_by_options": excluded, "exact_duplicate_rows": duplicate},
+        }
+        manifest = {"version": VERSION, "schema": "shili.chat.v1", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "sources": sources, "options": opts, "input_rows": read, "exported_rows": kept, "exact_duplicate_rows": duplicate, "unknown_sender": unknown_sender, "unknown_is_self": unknown_direction, "unknown_absolute_time": unknown_time, "conversation_count": len(convs), "message_type_counts": types, "summary": summary, "shili_private_chat_files": compatibility, "outputs": {n: {"sha256": sha256_file(stage / n), "bytes": (stage / n).stat().st_size} for n in ("messages.jsonl", "messages.json", "messages.csv")}, "notes": ["Source order retained; timestamps without timezone are not assumed to be UTC.", "No image or audio content downloaded by this exporter; text transcript included when provided.", "CSV formula-like cells are escaped; JSON/JSONL preserve content."]}
         (stage / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         stage.rename(final)
-        progress(f"Completed: {kept:,} messages in {len(convs)} conversations.")
+        _emit(progress, "done", f"Completed: {kept:,} messages in {len(convs)} conversations.", kept, kept)
         return final, manifest
     except (OSError, zipfile.BadZipFile, UnicodeError, sqlite3.Error, csv.Error) as e:
         raise ExportError(f"File processing failed: {type(e).__name__}. Verify export format and available disk space.") from e
     finally:
         if db is not None: db.close()
         if stage.exists(): shutil.rmtree(stage, ignore_errors=True)
+
+
+def _cli_progress(event):
+    print(event["message"])
 
 
 def main():
@@ -444,7 +576,7 @@ def main():
     if not args.confirm_authorized: parser.error("Confirm you are authorized to export the selected data with --confirm-authorized.")
     try:
         if args.command == "convert":
-            folder, m = convert(args.files, args.output, print); print(folder)
+            folder, m = convert(args.files, args.output, _cli_progress); print(folder)
         elif args.command == "list":
             api = LocalAPI(args.port); print(json.dumps(api.targets(args.account) if args.account else api.accounts(), ensure_ascii=False, indent=2))
         else:
@@ -452,10 +584,11 @@ def main():
             authorized = {x["id"] for x in api.targets(args.account)}
             if not set(args.conversation) <= authorized: raise ExportError("A selected conversation is not in the visible authorized target list.")
             with tempfile.TemporaryDirectory() as tmp:
-                path = api.export_zip(args.account, args.conversation, Path(tmp)/"messages.zip", date_bound(args.start), date_bound(args.end, True), args.transcribe, print)
-                folder, m = convert([path], args.output, print); print(folder)
+                path = api.export_zip(args.account, args.conversation, Path(tmp)/"messages.zip", date_bound(args.start), date_bound(args.end, True), args.transcribe, _cli_progress)
+                folder, m = convert([path], args.output, _cli_progress); print(folder)
     except (ExportError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr); sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
