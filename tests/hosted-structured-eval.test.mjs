@@ -55,3 +55,26 @@ test('evaluation flags reject credential arguments, missing keys fail locally wi
   let calls=0;const result=await runStructuredEvaluation({mode:'model',fetchImpl:async()=>{calls++;throw Error();}});
   assert.equal(calls,0);assert.equal(result.blocked.code,'EVAL_KEY_MISSING');assert.equal(result.cases_completed,0);
 });
+
+test('a missing audit actor produces a targeted retry and an attributable diagnostic',async()=>{
+  const fixture=structuredGold.cases[1];
+  const replay=contractProvider(()=>fixture);
+  const auditPrompts=[];
+  const fetchImpl=async(url,init)=>{
+    const payload=JSON.parse(init.body);
+    if(!payload.messages[1].content.startsWith('{'))return replay(url,init);
+    const input=JSON.parse(payload.messages[1].content);
+    if(input.phase!=='audit')return replay(url,init);
+    auditPrompts.push(payload.messages[0].content);
+    const verdicts=input.claims.map(c=>({
+      claim_id:c.claim_id,verdict:'supported',reason:'已核对原话。',
+      evidence_actor:c.side,...(auditPrompts.length>1 && {statement_actor:c.side})
+    }));
+    return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({verdicts})}}]});
+  };
+  const result=await runStructuredEvaluation({mode:'model',apiKey:'fictional-test-key',cases:[fixture],fetchImpl});
+  assert.equal(result.cases_completed,1);
+  assert.equal(auditPrompts.length,2);
+  assert.match(auditPrompts[1],/上次输出缺少必填字段 statement_actor/);
+  assert.deepEqual(result.results[0].validation_failures,[{phase:'audit',rule:'missing_statement_actor',attempt:1}]);
+});

@@ -1,0 +1,38 @@
+name: Profile model validation
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize]
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    if: github.event_name == 'workflow_dispatch' || (github.head_ref == 'fix/profile-validation-diagnostics' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Evaluate fictional conversations
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          node eval/structured-run.mjs --mode model --provider deepseek --model deepseek-flash --output model-validation.json > /dev/null
+      - name: Summarize coverage and verdicts
+        if: always() && hashFiles('model-validation.json') != ''
+        run: |
+          node --input-type=module <<'JS'
+          import {readFile} from 'node:fs/promises';
+          const report = JSON.parse(await readFile('model-validation.json', 'utf8'));
+          for (const item of report.results) console.log(item.id, item.status, item.score?.passed, JSON.stringify(item.validation_failures));
+          console.log(report.metrics, report.blocked);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-model-validation
+          path: model-validation.json
