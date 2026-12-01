@@ -1,5 +1,6 @@
 // Local-only adapters. JSON is tokenized in bounded slices; the UI runs this module in a Worker.
-export const IMPORT_LIMITS = Object.freeze({max_file_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,max_messages:60000,max_message_chars:256000,max_token_chars:2*1024*1024,max_depth:64});
+import {MAX_ZIP_BYTES,MAX_DATA_JS_ZIP_BYTES,extractWetraceJsonFromZip} from '../zip-reader.mjs';
+export const IMPORT_LIMITS = Object.freeze({max_file_bytes:32*1024*1024,max_zip_bytes:MAX_ZIP_BYTES,max_data_js_zip_bytes:MAX_DATA_JS_ZIP_BYTES,max_messages:60000,max_message_chars:256000,max_token_chars:2*1024*1024,max_depth:64});
 const READ_BYTES = 256*1024;
 const abort = signal => { if(signal?.aborted) throw new DOMException('已取消导入。','AbortError'); };
 const omissionCounts = () => ({system:0,empty:0,non_text:0,unknown_sender:0,ambiguous_sender:0});
@@ -466,9 +467,9 @@ async function importJson(file, options) {
     out.names=out.names.map((name,i)=>out.counts[i]?name:identity.names[i]);
     return {...out,total,omittedByReason:omitted,source:'chatlab',orderOnly:identity.orderOnly,encoding,chunkHashes};
   }
-  const weflow=rows.some(m=>'localType' in m && 'senderUsername' in m);
+  const weflow=!options.dataJs && rows.some(m=>'localType' in m && 'senderUsername' in m);
   if(weflow) adaptWeflow(rows,meta);
-  if (weflow || isWetrace(source,meta,rows)) {
+  if (options.dataJs || weflow || isWetrace(source,meta,rows)) {
     const orderOnly = normalizeWetrace(rows,meta,omitted);
     return {...standardChat(rows,total,true),total,omittedByReason:omitted,source:weflow?'weflow':'wetrace',orderOnly,encoding,chunkHashes};
   }
@@ -543,15 +544,15 @@ export async function importChat(file,options={}) {
   const {signal,onProgress}=options;
   abort(signal);
   if(!file || !Number.isSafeInteger(file.size) || file.size<=0 || typeof file.slice!=='function') throw new Error('请选择非空聊天文件。');
-  if(file.size>IMPORT_LIMITS.max_zip_bytes) throw new Error('文件超过 512 MiB，请先解压并按日期拆分聊天 JSON。');
-  const prefix=new Uint8Array(await file.slice(0,Math.min(512,file.size)).arrayBuffer());
-  abort(signal);
+  if(file.size>MAX_DATA_JS_ZIP_BYTES) throw new Error('文件超过 1 GiB，请拆分单聊后再导入。');
   const fileName=typeof file.name==='string'?file.name:'chat.json';
   let format=options.format || (/\.([^.]+)$/u.exec(fileName)?.[1] || '').toLowerCase();
+  const sniff=format==='zip'?0:file.size>IMPORT_LIMITS.max_file_bytes?2:512;
+  const prefix=sniff?new Uint8Array(await file.slice(0,Math.min(sniff,file.size)).arrayBuffer()):new Uint8Array();
+  abort(signal);
   const zipped=format==='zip' || prefix[0]===0x50 && prefix[1]===0x4b;
   let sourceName='',originalBytes=file.size;
   if(zipped) {
-    const {extractWetraceJsonFromZip}=await import('../zip-reader.mjs');
     const checked={size:file.size,slice(start,end){abort(signal);return file.slice(start,end);}};
     const extracted=await extractWetraceJsonFromZip(checked);
     abort(signal);sourceName=extracted.sourceName;file=new Blob([extracted.bytes]);format='json';
@@ -570,7 +571,7 @@ export async function importChat(file,options={}) {
   }
   let lastProgress=0;
   const progress=(done,total)=>{if(done>lastProgress){lastProgress=done;onProgress?.(done,total);}};
-  const out=format==='json'?await importJson(file,{...options,onProgress:progress}):await importLegacy(file,format,{...options,onProgress:progress});
+  const out=format==='json'?await importJson(file,{...options,dataJs:sourceName==='data.js',onProgress:progress}):await importLegacy(file,format,{...options,onProgress:progress});
   abort(signal);
   const {chunkHashes,...result}=out;
   const fingerprint='sha256-tree-v1:'+await hashBytes(new TextEncoder().encode(JSON.stringify({bytes:file.size,chunk_bytes:READ_BYTES,sha256:chunkHashes})));

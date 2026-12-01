@@ -520,7 +520,7 @@ function fileMode(enabled) {
 }
 function uploadCaption() {
   const textLimit = Math.round((state.config?.limits?.max_input_bytes || 32 * 1048576) / 1048576);
-  return `TXT · CSV · JSON · HTML（≤${textLimit} MiB） · Wetrace ZIP（≤512 MiB，仅读取聊天 JSON）`;
+  return `TXT · CSV · JSON · HTML（≤${textLimit} MiB） · Wetrace ZIP（≤512 MiB，唯一根目录 data.js 可至 1 GiB）`;
 }
 function resetUploadCaption() {
   $("#upload-title").textContent = "点击选择文件，或拖到这里";
@@ -577,7 +577,7 @@ async function inspect(signal, announce = true) {
   let payload; let transfer = [];
   if (state.sourceFile) {
     if(state.sourceFormat==='zip'){
-      payload={format:'zip',file:state.sourceFile}; // The worker reads only chats/*.json via File.slice().
+      payload={format:'zip',file:state.sourceFile}; // Pass the File itself for bounded reads in the worker.
     }else{
       const buffer=await state.sourceFile.arrayBuffer();checkAbort(signal);
       payload={format:state.sourceFormat,buffer};transfer=[buffer];
@@ -594,7 +594,7 @@ async function importFile(file) {
   if (!file || state.busy) return;
   const extension = file.name.split(".").pop().toLowerCase(), format = extension === "htm" ? "html" : extension;
   if (!["txt", "csv", "json", "html","zip"].includes(format)) { notify("请选择 TXT、CSV、JSON、HTML 或 Wetrace ZIP 聊天文件。", true); return; }
-  const limit = format==='zip'?512*1024*1024:(state.config?.limits?.max_input_bytes || 32 * 1024 * 1024);
+  const limit = format==='zip'?(state.config?.limits?.max_data_js_zip_bytes || 1024**3):(state.config?.limits?.max_input_bytes || 32 * 1024 * 1024);
   if (file.size > limit) { notify(`当前${format==='zip'?'ZIP':'文件'}最多支持 ${Math.round(limit / 1048576)} MiB；ZIP 只读取其中的聊天 JSON，不处理媒体。`, true); return; }
   state.sourceFile = file; state.sourceFormat = format;
   $("#chat-text").value = ""; $("#input-format").value = format; fileMode(true); invalidatePreview();

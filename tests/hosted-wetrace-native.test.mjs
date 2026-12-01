@@ -65,6 +65,22 @@ function buildArchive(files){
   eocd.writeUInt32LE(dir.length,12);eocd.writeUInt32LE(off,16);
   return new Blob([...locals,dir,eocd]);
 }
+test('complete archive imports the root CHAT_DATA array without reading media',async()=>{
+  const rows=messages.map(m=>({...m,talker:'peer',isChatRoom:false}));
+  const body=JSON.stringify(rows),zip=buildArchive([{name:'data.js',content:` window.CHAT_DATA = ${body};\n`},{name:'media/ignored',method:0,content:'x'.repeat(100000)}]);
+  let read=0;
+  const result=await importChat({name:'export.zip',size:zip.size,slice(a,b){read+=b-a;return zip.slice(a,b);}});
+  assert.equal(result.importInfo.archive_entry,'data.js');assert.equal(result.total,rows.length);
+  assert.equal(result.rows.filter(r=>r.voice_transcript).length,1);assert.ok(read<zip.size/10);
+});
+test('complete archive rejects ambiguous sources and non-literal data.js',async()=>{
+  const entry={name:'data.js',content:'window.CHAT_DATA = [];'};
+  for(const other of [entry,{name:'chats/a.json',content:'[]'}])
+    await assert.rejects(importChat(buildArchive([entry,other])),/多个聊天/);
+  await assert.rejects(importChat(buildArchive([{...entry,name:'media/data.js'}])),/未找到/);
+  for(const content of ['const CHAT_DATA = [];','window.CHAT_DATA = []; extra();','window.CHAT_DATA = []; window.CHAT_DATA = [];','window.CHAT_DATA = [undefined];'])
+    await assert.rejects(importChat(buildArchive([{...entry,content}])));
+});
 test('Wetrace ZIP extracts only chats/*.json; ignores contacts and large media',async()=>{
   const zip=buildArchive([
     {name:'export/contacts.json',content:'{"private":"not-chat"}'},
