@@ -38,7 +38,7 @@
 
 | 编号 | 通过标准 | 验证方法与证据 |
 | --- | --- | --- |
-| B1 | `desktop-exporter.yml` 的三个矩阵作业（`windows-2022`、`macos-14`、`macos-15-intel`）全部为 `success`，不得为 `cancelled` 或 `skipped` | `gh run list --workflow desktop-exporter.yml`；查明 `main` 与 PR #17 上两次 `cancelled` 的原因并记录 |
+| B1 | `desktop-exporter.yml` 的三个矩阵作业（`windows-2022`、`macos-15`（Apple Silicon，替代本仓库不受支持的 `macos-14`）、`macos-15-intel`）全部为 `success`，不得为 `cancelled` 或 `skipped` | `gh run list --workflow desktop-exporter.yml`；历史 `cancelled` 原因：`macos-14` 作业报 `The configuration 'macos-14-arm64-us-default' is not supported`，见 run 46639078924 |
 | B2 | 现有 15 个 Python 单元测试（`test_exporter.py`、`test_v02.py`）在 Windows 本地与 CI 中全部通过 | `python -m unittest discover -s tests -v`，保存日志 |
 | B3 | 修复根因：Windows 下文件读写显式使用 UTF-8；SQLite 连接在使用后关闭，测试清理前释放文件句柄 | 代码审查及测试结果。`desktop-exporter.yml` 未设置 `PYTHONUTF8`，因此不得仅通过环境变量修复 |
 | B4 | 导入契约测试通过：`node tests/shili-contract.mjs ../hosted/public/chat-import.mjs` 输出 PASS | 本地与 CI 日志 |
@@ -121,7 +121,7 @@
 | 编号 | 通过标准 | 验证方法与证据 |
 | --- | --- | --- |
 | H1 | Windows：`ShiliWeChatExporter.exe` 与 `ShiliWeChatExporter-Setup-x64.exe` 在 `windows-2022` CI 中实际生成，非空，记录 SHA-256 | CI 运行链接与产物哈希 |
-| H2 | macOS Apple Silicon：`ShiliWeChatExporter-macos-arm64.dmg` 在 `macos-14` CI 中实际生成 | 同上 |
+| H2 | macOS Apple Silicon：`ShiliWeChatExporter-macos-arm64.dmg` 在 `macos-15`（Apple Silicon 运行器）CI 中实际生成 | 同上 |
 | H3 | macOS Intel：`ShiliWeChatExporter-macos-x86_64.dmg` 在 `macos-15-intel` CI 中实际生成。Intel 支持范围以实际验证为准；上游 Intel 原生支持尚未确认，需在声明中注明 | 同上 |
 | H4 | 每个产物 `--self-test` 返回 `pass`；产物可在干净目录启动，不依赖开发环境 | 冒烟测试日志 |
 | H5 | 产物标注为未签名 beta。未做 Windows 签名、Apple 签名与公证时，不得描述为正式发布 | 发布说明检查 |
