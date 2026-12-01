@@ -30,7 +30,7 @@ class TestConvert(unittest.TestCase):
             root=Path(t); p=root/"sample.zip"; p.write_bytes(sample_archive())
             d,m=convert([p],root/"out")
             self.assertEqual((m["input_rows"],m["exported_rows"],m["exact_duplicate_rows"]),(4,3,1))
-            rows=json.loads((d/"messages.json").read_text())["messages"]
+            rows=json.loads((d/"messages.json").read_text(encoding="utf-8"))["messages"]
             self.assertEqual(rows[0]["sender"],"Alice"); self.assertTrue(rows[0]["is_self"]); self.assertFalse(rows[1]["is_self"])
             self.assertEqual(rows[1]["voice_transcript"],"\u6211\u4e5f\u559c\u6b22\u8bfb\u4e66")
             self.assertEqual(rows[2]["content"],"=1+1")
@@ -42,14 +42,14 @@ class TestConvert(unittest.TestCase):
             root=Path(t); p=root/"sample.zip"; p.write_bytes(sample_archive())
             d,m=convert([p],root/"out")
             item=m["shili_private_chat_files"][0];self.assertEqual(item["status"],"ready")
-            doc=json.loads((d/item["file"]).read_text());self.assertEqual(doc["blob_type"],"chat")
+            doc=json.loads((d/item["file"]).read_text(encoding="utf-8"));self.assertEqual(doc["blob_type"],"chat")
             rows=doc["blob_data"]["messages"]
             self.assertEqual([r["role"] for r in rows],["user","assistant","assistant"])
             self.assertEqual([r["source_row"] for r in rows],[1,2,3]);self.assertEqual(rows[1]["content"],"\u6211\u4e5f\u559c\u6b22\u8bfb\u4e66")
             self.assertEqual(rows[0]["serverId"],"10001")
     def test_group_never_exports_profile_file(self):
         with tempfile.TemporaryDirectory() as t:
-            root=Path(t);p=root/"group.json";p.write_text(json.dumps({"conversation":{"username":"test@chatroom","isGroup":True},"messages":[{"senderUsername":"A","isSent":True,"content":"hello","type":"text"}]}))
+            root=Path(t);p=root/"group.json";p.write_text(json.dumps({"conversation":{"username":"test@chatroom","isGroup":True},"messages":[{"senderUsername":"A","isSent":True,"content":"hello","type":"text"}]}),encoding="utf-8")
             d,m=convert([p],root/"out")
             self.assertEqual(m["exported_rows"],1);self.assertEqual(m["shili_private_chat_files"][0]["reason"],"group_chat")
             self.assertEqual(list((d/"shili-private-chats").glob("*.json")),[])
@@ -66,7 +66,7 @@ class TestConvert(unittest.TestCase):
     def test_unknown_and_repeated(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t); p=root/"sample.json"
-            p.write_text(json.dumps([{"sender":"A","time":"2026-12-01 10:00:00","text":"hello"}]*2))
+            p.write_text(json.dumps([{"sender":"A","time":"2026-12-01 10:00:00","text":"hello"}]*2),encoding="utf-8")
             _,m=convert([p],root/"out")
             self.assertEqual(m["exported_rows"],2); self.assertEqual(m["unknown_is_self"],2); self.assertEqual(m["unknown_absolute_time"],2)
     def test_invalid_atomic(self):
@@ -83,7 +83,7 @@ class TestConvert(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);p=root/"input.csv";p.write_text('sender,content,timestamp,is_self\nA,"hi, friend",2026-12-01T10:00:00+08:00,0\n')
             d,m=convert([p],root/"out");self.assertEqual(m["exported_rows"],1)
-            row=json.loads((d/"messages.jsonl").read_text()); self.assertEqual(row["content"],"hi, friend"); self.assertFalse(row["is_self"]); self.assertIsNotNone(row["timestamp_unix"])
+            row=json.loads((d/"messages.jsonl").read_text(encoding="utf-8")); self.assertEqual(row["content"],"hi, friend"); self.assertFalse(row["is_self"]); self.assertIsNotNone(row["timestamp_unix"])
     def test_dates(self):
         self.assertEqual(date_bound("2026-12-01",True)-date_bound("2026-12-01"),86399)
         self.assertIsNone(date_bound(""))
