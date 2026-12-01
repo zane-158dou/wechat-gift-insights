@@ -240,6 +240,9 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         let reportItems;
         if(report){try{reportItems=report==='profile'?profileInput(data):report==='profile-audit'?profileAuditInput(data):reportInput(report,data);}catch{throw new AppError('报告片段格式无效或过长。',400,'MODEL_INPUT_INVALID',false,'input');}}
         const messages=report?[{role:'system',content:report==='profile'?PROFILE_SYSTEM:report==='profile-audit'?PROFILE_AUDIT_SYSTEM:REPORT_SYSTEM[report]},{role:'user',content:JSON.stringify(['profile','profile-audit'].includes(report)?reportItems:reportProviderInput(report,reportItems))}]:probe?[{role:'system',content:'本次仅为服务连通性检测，不包含聊天记录。只返回合法JSON对象 {"ok":true}，不要输出其他内容。'}, {role:'user',content:'虚构测试，请返回 {"ok":true} 的 JSON。'}]:modelData(data,synthesis);
+        if(report==='profile-audit' && ['statement_actor','evidence_actor','statement_target','evidence_target'].includes(data.retry_missing_role)){
+          messages[0].content+='\n上次输出缺少必填字段 '+data.retry_missing_role+'。请重新复核整批，在每项中显式填写人物归属字段；无法确定时填写 null。';
+        }
         const ip=request.headers.get('cf-connecting-ip')||'anonymous';rateLimit(user.id||ip);
         if(active>=8)throw new AppError('当前分析任务较多，请稍后重试。',503);
         const timeout=new AbortController(),maxWaitMs=probe?Math.min(upstreamTimeoutMs,25_000):upstreamTimeoutMs,started=now(),timer=setTimeout(()=>timeout.abort(),maxWaitMs);

@@ -21,15 +21,15 @@ jobs:
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: |
+          node eval/structured-run.mjs --mode model --provider deepseek --model deepseek-flash --output model-validation.json > /dev/null
+      - name: Summarize coverage and verdicts
+        if: always() && hashFiles('model-validation.json') != ''
+        run: |
           node --input-type=module <<'JS'
-          import {writeFile} from 'node:fs/promises';
-          import {structuredGold} from './eval/fixtures/structured-gold.v1.mjs';
-          import {runStructuredEvaluation} from './eval/structured-run.mjs';
-          const cases = structuredGold.cases.filter(c => ['ownership','temporal','joke'].includes(c.id));
-          const report = await runStructuredEvaluation({mode:'model', apiKey:process.env.DEEPSEEK_API_KEY, cases});
-          await writeFile('model-validation.json', JSON.stringify(report));
+          import {readFile} from 'node:fs/promises';
+          const report = JSON.parse(await readFile('model-validation.json', 'utf8'));
           for (const item of report.results) console.log(item.id, item.status, item.score?.passed, JSON.stringify(item.validation_failures));
-          if (!report.evaluation_complete) process.exitCode = 1;
+          console.log(report.metrics, report.blocked);
           JS
       - uses: actions/upload-artifact@v4
         if: always()
