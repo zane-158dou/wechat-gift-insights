@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "account": "demo",
+  "conversation": {
+    "username": "fictional-friend",
+    "displayName": "Demo Friend",
+    "isGroup": false
+  },
+  "messages": [
+    {
+      "senderUsername": "demo",
+      "senderDisplayName": "Demo Self",
+      "isSent": true,
+      "serverId": "1001",
+      "createTime": 1796100000,
+      "renderType": "text",
+      "content": "最近有什么想买的吗？"
+    },
+    {
+      "senderUsername": "fictional-friend",
+      "senderDisplayName": "Demo Friend",
+      "isSent": false,
+      "serverId": "1002",
+      "createTime": 1796100060,
+      "renderType": "text",
+      "content": "想要一本关于摄影的书。"
+    }
+  ]
+}
