@@ -176,5 +176,5 @@
 | --- | --- | --- |
 | P0-A | 通过 | A1 启动稳定性通过（前台运行 70 秒）；A2 端口与页面通过（127.0.0.1:5200，`/chat` 与 `/` 返回 200）；A3 通过：`/api/v1/sessions`、`/api/v1/messages` 返回 200，并由用户在界面上确认导出与语音转写正常 |
 | P0-B | 通过 | B1–B6 全部满足。分支 CI（run 46639752937，`77849c3`）三个作业全部成功；`main` 上的 `Desktop exporter beta`（run 46641663684，`dcfafb1`，即 PR #18 合并提交）三个作业全部成功。`macos-14` 不受本仓库支持，已改用 `macos-15`（Apple Silicon） |
-| P1 | 进行中（步骤 1 完成） | 源码已克隆到独立目录 `D:\WeTrace-Enhanced-dev`（许可证 CC BY-NC-SA 4.0，非商业使用）。构建需要 Go 1.24+ 与 MinGW gcc，本机尚未安装，等待确认 |
+| P1 | 进行中 | WeTrace 侧（`feat/shili-export`，本地提交 `f1ed2d4`，未推送）：A 新增 `format=shili` 与「导出至拾礼 (JSON)」入口（C1 的功能部分完成；原有格式的回归仅检查了 txt 路由，待你在本机数据上确认）。C2 合成 120 条会话生成兼容 JSON；C3 真实解析器 `hosted/public/chat-import.mjs` 导入通过；C4 `source 124 = exported 120 + omitted 4` 通过。已知缺口：解析器导入后丢弃 `voice_transcript` 标记（网站侧问题，需你决定是否修改解析器）。P1-B（WeChatDataAnalysis 真实接口）尚未测试，无真实实例 |
 | P2–P4 | 未开始 | — |
