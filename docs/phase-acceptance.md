@@ -170,10 +170,11 @@
 
 ---
 
-## 当前状态（阶段 0 结束时）
+## 当前状态（更新于阶段 1 与 CI 验证之后）
 
 | 阶段 | 状态 | 说明 |
 | --- | --- | --- |
-| P0-A | 未开始 | 尚未启动 WeTrace Enhanced |
-| P0-B | 未通过 | Windows 本地复现 4 项测试错误；`Desktop exporter beta` 在 `main` 上为 `cancelled`；macOS 14 未执行步骤 |
-| P1 – P4 | 未开始 | — |
+| P0-A | 有条件通过 | A1 启动稳定性通过（前台运行 70 秒）；A2 端口与页面通过（127.0.0.1:5200，`/chat` 与 `/` 返回 200）；A3 接口层通过（`/api/v1/sessions`、`/api/v1/messages` 返回 200，导出与语音转写入口存在）。待你在界面上亲自执行一次导出与语音转写 |
+| P0-B | 有条件通过 | B1–B5 在分支 `feat/unified-wechat-ingestion` 的 CI（run 46639752937，提交 `77849c3`）中通过；macOS Apple Silicon 作业改用 `macos-15`。B6（`main` 上的运行为 success）待合并后验证 |
+| P1 | 未开始 | 按门禁，等 P0-B 的 B6 通过后再开始 |
+| P2–P4 | 未开始 | — |
