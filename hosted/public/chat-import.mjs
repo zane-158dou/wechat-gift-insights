@@ -7,7 +7,7 @@ const markOmitted = (counts,reason) => { counts[reason]++; };
 const checkText = value => { if(typeof value==='string' && value.length>IMPORT_LIMITS.max_message_chars) throw new Error('单条消息超过 256,000 字符，请拆分后再导入。'); };
 // A frame tracks grammar and location, not the subtree.
 const invalid = () => { throw new Error('JSON 格式错误或文件不完整。'); };
-const fields = new Set('role type typeName subType content text message senderWxid sender_id senderId sender from senderName alias isSelf isChatRoom talker talkerName session created_at datetime timestamp createTime time source_row id localId serverId sortSeq seq replyToServerId quotedContent platformMessageId replyToMessageId accountName groupNickname localType senderUsername senderDisplayName isSend parsedContent'.split(' '));
+const fields = new Set('role type typeName subType content text message senderWxid sender_id senderId sender from senderName alias isSelf isChatRoom talker talkerName session created_at datetime timestamp createTime time source_row id localId serverId sortSeq seq replyToServerId quotedContent platformMessageId replyToMessageId accountName groupNickname localType senderUsername senderDisplayName isSend parsedContent voice_transcript'.split(' '));
 const quotedIdFields = ['replyToServerId','quotedServerId','replyServerId'];
 const extraFields = new Set(['kind','replyText','quotedContent','transcription',...quotedIdFields]);
 const referenceFields = new Set(['content','serverId']);
@@ -198,7 +198,7 @@ function wetraceText(m) {
   if (nativeReplyType(m) || m.extra?.kind === 'quote_reply') return messageText(m,{replyKind:'native'});
   if (type === '34' || type === 'voice') {
     const transcription = m.extra?.transcription;
-    return {text:typeof transcription === 'string' && transcription.trim() ? transcription : m.contents?.voiceText,textualType:true};
+    const text=typeof transcription === 'string' && transcription.trim() ? transcription : m.contents?.voiceText; return {text,textualType:true,...(typeof text === 'string' && text.trim() && {voice_transcript:true})};
   }
   return {text:m.content ?? m.text ?? m.message,textualType:type === '1' || type === 'text'};
 }
@@ -303,7 +303,7 @@ function normalizeGeneric(rows, meta, sourceRows, omitted) {
     const eligible = textualType && !mediaPlaceholder(text);
     const serverId = first(m,['serverId']), sortSeq = first(m,['sortSeq']), localId = first(m,['localId']);
     rows[kept++] = {id,text,date:dateOf(m),eligible,sender,role:m.role,self:m.isSelf,label:first(m,['alias','senderName','sender','from']),
-      ...reply,...(serverId && {serverId}),...(sortSeq && {sortSeq}),...(localId && {localId})};
+      ...reply,...(serverId && {serverId}),...(sortSeq && {sortSeq}),...(localId && {localId}),...(m.voice_transcript === true && {voice_transcript:true})};
   }
   rows.length = kept;
   if (!rows.length) throw new Error('文件中没有可读的聊天消息。');
