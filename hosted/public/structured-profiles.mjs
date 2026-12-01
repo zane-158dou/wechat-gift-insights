@@ -1,7 +1,7 @@
 /** Evidence-backed portraits. Nothing is persisted without an explicit checkpoint export. */
 import {reportHeading,synthesisLine,auditLine,rejectionLine,coverageWarning} from './profile-status.mjs';
 export const PROFILE_SCHEMA_VERSION = '2';
-export const PROFILE_PROMPT_VERSION = 'structured-1.1.1';
+export const PROFILE_PROMPT_VERSION = 'structured-1.1.2';
 export const PROFILE_CATEGORIES = Object.freeze(['like','want','owns','avoid','gift_style','personality','behavior','value','change','perception','relationship']);
 const CATEGORIES = new Set(PROFILE_CATEGORIES);
 const GIFT_KINDS = new Set(['like','want','owns','avoid']);
@@ -45,6 +45,8 @@ export const PROFILE_SYSTEM = [
   '仅在 phase=synthesis，引用不超过240个字符的整条短消息时，优先在 evidence 或 counter_evidence 数组中直接填写 rows 中真实的整数 id，例如格式为 [消息编号]。程序会取回整条原文和发送者。长消息仍用 {id,quote} 逐字引用。消息编号不能取自 claim_id 或数组下标；每个判断至少引用一条对应人物自己的发言。没有可信的新增判断时，返回 {"claims":[]}。不要为了填满分类重述已有结论。',
   'known_claims 是此前已提取的候选事实目录，不能替代 rows 原文。synthesis 时按 focus 对同人、同对象、跨时间的证据归纳；矛盾保留为 uncertain 及反证。输入可能只是分层归纳的一页，不能声称总结了未提供的其他页。',
   '区分事件与人物画像：一次临时任务、填表、传文件、课程作业只在对人物理解有实际意义时保留为具体行为，不得反复改写为性格、价值或收礼偏好。同一事件同一命题只输出一项，合并支持原话；保留不同的限制、时间和对象。单一情境不能生成稳定性格结论。',
+  '分别识别每句自述中的独立事实。已拥有、明确拒绝再收、希望更换或想要另一件物品是不同命题，可分别生成 owns、avoid、want 并引用同一条消息。只有说话人明确表达时才提取；仅说已拥有不能推定拒收。去重只合并同一人物、对象、类别和时间状态相同的命题。',
+  'gift_label 填原文里能独立指代该对象的名词或固定名称；保留区分对象所必需的限定词。个人对大小、重量、舒适度等可选属性的要求写入 statement 或 object.attributes，避免把购买动作、数量词或整句愿望写成物品名称。',
   '每项另输出 theme（语义主题，任选 food-drink/culture-arts/sports-outdoors/technology/style-care/home-life/travel/study-work/social-communication/gifting/other）和 gift_relevance（direct/context/none）。theme 依据上下文真实语义归类，不按字面关键词；同一兴趣领域中的喜好、愿望、已有物品、行为与限制可共享主题，但不得混同不同对象。课程要求、团队任务、他人愿望、单次询问不是收礼意愿；gift_relevance 非 direct 时 gift_label 留空。只有存在本人可核验的具体送礼关联时标 direct。',
   '归纳阶段只输出新的跨期关系、明确变化或跨情境洞察：不重复 known_claims，不把同一原话换个说法，不把不同人物或不同对象的事实拼成一个判断。任何新增事实均须有明确证据；不能凭推测补全地点、品牌、时间或意图。无新增结论时返回 {"claims":[]}。',
   'gift_label 必须由语义理解给出具体对象，例如“手冲咖啡”“便携磨豆机”，不能写“兴趣爱好”“生活方式”等栏目名。送礼建议仍应尊重预算、已有物品、禁忌与本人确认。不要编造商品、价格、链接。'

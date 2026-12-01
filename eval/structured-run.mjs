@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {createApp} from '../hosted/server.mjs';
 import {generateStructuredProfiles,PROFILE_SCHEMA_VERSION,PROFILE_PROMPT_VERSION,PROFILE_SYSTEM,PROFILE_AUDIT_SYSTEM} from '../hosted/public/structured-profiles.mjs';
 import {structuredGold} from './fixtures/structured-gold.v1.mjs';
-import {scoreStructuredCase,summarizeStructuredScores} from './structured-scorer.mjs';
+import {reportClaims,scoreStructuredCase,summarizeStructuredScores} from './structured-scorer.mjs';
 
 const origin='https://structured-eval.invalid';
 const defaults={deepseek:'deepseek-flash',qwen:'qwen-plus',openai:'gpt-4.1-mini'};
@@ -67,7 +67,12 @@ export async function runStructuredEvaluation({mode='contract',provider='deepsee
         request:(input,{signal}={})=>route('/api/models/report-profile',input,signal),
         auditRequest:(input,{signal}={})=>route('/api/models/report-profile-audit',input,signal)});
       const score=scoreStructuredCase(fixture,report);scores.push(score);
-      result.results.push({id:fixture.id,title:fixture.title,status:'completed',validation_failures,score,coverage:report.coverage,usage:report.usage});
+      // Only include label diagnostics for the built-in fictional cases that miss the rubric.
+      const scoredLabels=!score.passed && structuredGold.cases.includes(fixture)
+        ? reportClaims(report).filter(c=>['like','want','owns','avoid','gift_style'].includes(c.category))
+            .map(c=>({side:c.side,category:c.category,label:c.gift_label||c.object?.name||'',status:c.status,evidence_ids:c.evidence.map(e=>e.id)}))
+        : undefined;
+      result.results.push({id:fixture.id,title:fixture.title,status:'completed',validation_failures,score,scored_labels:scoredLabels,coverage:report.coverage,usage:report.usage});
       result.cases_completed++;
     }catch(error){
       const code=safeCode(error.code);
