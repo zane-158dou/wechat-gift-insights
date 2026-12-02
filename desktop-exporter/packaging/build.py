@@ -30,11 +30,14 @@ def build():
         raise SystemExit(f'Wrong build interpreter: expected 64-bit {expected}, found {platform.platform()} / {arch}')
 
     notices = collect(ROOT / 'release')  # Already uploaded by CI's release/*.txt rule.
-    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', NAME,
-                    '--windowed', '--distpath', str(DIST), '--workpath', str(ROOT / 'build'),
-                    '--specpath', str(ROOT / 'build'), '--paths', str(ROOT), *options,
-                    '--add-data', f'{notices}{os.pathsep}.',
-                    str(ROOT / 'exporter.py')], check=True, cwd=ROOT)
+    cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+           '--distpath', str(DIST), '--workpath', str(ROOT / 'build')]
+    if sys.platform == 'win32':
+        cmd.append(str(ROOT / 'packaging' / 'windows_system_ucrt.spec'))
+    else:
+        cmd.extend(['--name', NAME, '--windowed', '--specpath', str(ROOT / 'build'),
+                    '--paths', str(ROOT), *options, '--add-data', f'{notices}{os.pathsep}.', str(ROOT / 'exporter.py')])
+    subprocess.run(cmd, check=True, cwd=ROOT)
     if sys.platform == 'win32':
         with (DIST / (NAME + '.exe')).open('rb') as binary:
             binary.seek(0x3c)
