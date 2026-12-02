@@ -1,0 +1,88 @@
+{
+  "ci": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405",
+  "sha": "665b84253148d0eb5c5bc63e40b73fd40f3ff397",
+  "conclusion": "success",
+  "pr": "https://github.com/zane-158dou/wechat-gift-insights/pull/20",
+  "pr_state": "open",
+  "pr_sha": "c7a377d9c98db2d54a52bea0d0e050057aa4d715",
+  "merged": false,
+  "release_vs_pr": "ahead",
+  "ahead_by": 2,
+  "ref": "c7a377d9c98db2d54a52bea0d0e050057aa4d715\trefs/heads/ci/stage7-beta-20261202-103108",
+  "attempts": {
+    "1": [
+      {
+        "name": "test-and-build (macos-15-intel, X64, x64, x86_64)",
+        "conclusion": "success",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143172075220"
+      },
+      {
+        "name": "test-and-build (macos-15, ARM64, arm64, arm64)",
+        "conclusion": "cancelled",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143172075552"
+      },
+      {
+        "name": "test-and-build (windows-2022, X64, x64, x64)",
+        "conclusion": "success",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143172075635"
+      }
+    ],
+    "2": [
+      {
+        "name": "test-and-build (macos-15, ARM64, arm64, arm64)",
+        "conclusion": "success",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143178683847"
+      },
+      {
+        "name": "test-and-build (macos-15-intel, X64, x64, x86_64)",
+        "conclusion": "success",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143178687227"
+      },
+      {
+        "name": "test-and-build (windows-2022, X64, x64, x64)",
+        "conclusion": "success",
+        "link": "https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46796583405/job/143178727712"
+      }
+    ]
+  },
+  "artifacts": {
+    "macos-arm64": {
+      "actions_digest": "sha256:937fec1ca8861eb65b92989e1f77aaba12b46e19f0788929807f47fd78ee11b7",
+      "id": 15565417096,
+      "files": {
+        "ShiliWeChatExporter-beta-macos-arm64.app.zip": "86307910d7fb14e0d6fe49a5463784bdbaa944a6e9a37d92424e97a19882a50f",
+        "ShiliWeChatExporter-beta-macos-arm64.dmg": "703cb9a56240cd472fad74a53d74a313556d13666d0e77ea1fb8ac19ee369d98"
+      },
+      "packaged_smokes": [
+        "ShiliWeChatExporter-beta-macos-arm64-mounted-self-test.json",
+        "ShiliWeChatExporter-beta-macos-arm64-unzipped-self-test.json"
+      ]
+    },
+    "macos-intel": {
+      "actions_digest": "sha256:c0278f61491f4774e811b35dcd638f195529c3eb08c8d2c1fd93b273f7efbfbf",
+      "id": 15564378576,
+      "files": {
+        "ShiliWeChatExporter-beta-macos-x86_64.app.zip": "f0aa7999e7974675fc884d6c9842e814ab0abb2a23833d4bb7a5416db43f6a70",
+        "ShiliWeChatExporter-beta-macos-x86_64.dmg": "5dd8723b0d47497ea38d1596476a13fbc711e1bc5b8cd329303021a52162e19f"
+      },
+      "packaged_smokes": [
+        "ShiliWeChatExporter-beta-macos-x86_64-mounted-self-test.json",
+        "ShiliWeChatExporter-beta-macos-x86_64-unzipped-self-test.json"
+      ]
+    },
+    "windows-x64": {
+      "actions_digest": "sha256:f578a7032399f6b46072696b4e945c617e0a4abe627d14de5e380265bc5586a3",
+      "id": 15563368631,
+      "files": {
+        "ShiliWeChatExporter-beta-windows-x64.exe": "e729a62187062fbab09c3b2f3043cce629c4f8aa5db668426f5e12cb7847b55c",
+        "ShiliWeChatExporter-beta-windows-x64-portable.zip": "137a92a387accbc106687a555c352835155ebf9b7c74581094b120763e454901",
+        "ShiliWeChatExporter-beta-windows-x64-setup.exe": "4ff421d40d9e3b7d64a053b49f1daaab6d87fb8cb7914df59de3b73b44760479"
+      },
+      "packaged_smokes": [
+        "portable",
+        "extracted",
+        "installed"
+      ]
+    }
+  }
+}

@@ -86,6 +86,34 @@ def _zip(path):
     return open_zip(path, ARCHIVE_LIMIT, MEMBER_LIMIT, 2 * MIB)
 
 
+def validate_download_scope(path, account, job, usernames, start, end, check_cancel):
+    """Bind a loopback response to the user's request, not just to its own manifest."""
+    selected, seen = set(usernames), set()
+    with _zip(path) as archive:
+        docs, manifest = _archive(archive)
+        if not manifest or manifest['account'] != account or manifest['exportId'] != job:
+            raise ValueError('Unexpected account or export job')
+        for info in docs:
+            check_cancel()
+            doc = _zip_json(archive, info, DOC_LIMIT)
+            if not isinstance(doc, dict) or not _wda(doc) or doc['account'] != account:
+                raise ValueError('Invalid scoped conversation document')
+            peer = doc['conversation']['username']
+            if peer not in selected or peer in seen:
+                raise ValueError('Unexpected conversation')
+            seen.add(peer)
+            for row in doc['messages']:
+                check_cancel()
+                if not isinstance(row, dict) or row.get('conversationUsername',peer) != peer:
+                    raise ValueError('Unexpected message conversation')
+                if start is not None or end is not None:
+                    stamp = row.get('createTime')
+                    if type(stamp) is not int or (start is not None and stamp < start) or (end is not None and stamp > end):
+                        raise ValueError('Message outside requested time range')
+        if seen != selected:
+            raise ValueError('Incomplete selection')
+
+
 def _line(stream):
     return read_line(stream, LINE_LIMIT)
 
@@ -199,7 +227,7 @@ def iter_rows(path: Path, source: str):
                 total += len(doc['messages'])
                 del doc  # release the previous conversation before decoding the next
             stats = manifest['stats']
-            for k, expected in [('messageCount',total),('messages',total),('conversationCount',len(docs)),('conversations',len(docs))]:
+            for k, expected in [('messagesExported',total),('messageCount',total),('messages',total),('conversationCount',len(docs)),('conversations',len(docs))]:
                 if k in stats and (type(stats[k]) is not int or stats[k] != expected):
                     raise ValueError('Archive count mismatch.')
             check_complete(manifest,total)

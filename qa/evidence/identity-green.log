@@ -1,0 +1,62 @@
+✔ web file → actual profile pipeline: provenance, ordering, identity and isolated quotes (26.4191ms)
+✔ desktop compatibility file: display names are not identities, origin locators stay local (3.2037ms)
+✔ one sender switches sides: no profile and no model request (1.869ms)
+✔ peer marked as self: no profile and no model request (1.4984ms)
+✔ third account only sends media: no profile and no model request (1.1078ms)
+✔ group system row: no profile and no model request (0.4454ms)
+✔ role conflicts with sole direction flag: no profile and no model request (0.658ms)
+✔ contradictory direction fields: no profile and no model request (0.4615ms)
+✔ WeFlow both accounts incoming: no profile and no model request (0.6709ms)
+✔ generic declared count: no profile and no model request (0.5077ms)
+✔ partial page: no profile and no model request (0.4258ms)
+✔ truncated source: no profile and no model request (0.5841ms)
+✔ explicit truncation: no profile and no model request (0.3573ms)
+✔ partial wrapper: no profile and no model request (0.1373ms)
+✔ group flag: no profile and no model request (0.4602ms)
+✔ shared alias without account: no profile and no model request (2.8122ms)
+✔ fractional native ID: no profile and no model request (0.4967ms)
+✔ duplicate provenance: no profile and no model request (0.5385ms)
+✔ truncation between import and generation is rejected before requesting a model (0.8721ms)
+✔ desktop CLI → compatibility JSON → browser evidence retains exact IDs, origin and speakers (330.6371ms)
+✔ one desktop batch keeps complete archives but only publishes independently importable private chats (662.3287ms)
+✔ Wetrace JSON ignores untrustworthy uniformly-false isSelf and preserves speakers (14.4712ms)
+✔ Wetrace header mismatch is rejected instead of silently missing messages (0.6924ms)
+✔ native Wetrace metadata cannot hide mixed sessions or message-level groups (0.5628ms)
+✔ generic JSON remains supported without the Wetrace marker (1.1392ms)
+✔ complete archive imports the root CHAT_DATA array without reading media (19.5213ms)
+✔ complete archive rejects ambiguous sources and non-literal data.js (6.2376ms)
+✔ Wetrace ZIP extracts only chats/*.json; ignores contacts and large media (6.1631ms)
+✔ multiple chats in ZIP require explicit selection (1.1635ms)
+✔ active structured importer accepts a single-chat ZIP with exact omission counts and stable selected-chat hash (4.3205ms)
+✔ Wetrace ZIP supports stored files and streaming data descriptors (2.23ms)
+✔ ZIP rejects large advertised compressed data before selecting that range (0.5902ms)
+✔ ZIP validates local header, directory boundaries and entry counts (2.8294ms)
+✔ ZIP stops inflation at the declared output length and checks CRC (12.6178ms)
+✔ ZIP does not read unrelated media bodies for a normal export (2.3388ms)
+✔ WeTrace type 50: peer call consistent (388.9209ms)
+✔ WeTrace type 50: owner call consistent (372.4094ms)
+✔ WeTrace type 50: peer call marked self (333.6154ms)
+✔ WeTrace type 50: third sender appears only on call (387.2843ms)
+✔ WDA archive retains both rows but foreign outgoing account cannot publish (238.8659ms)
+✔ WeTrace numeric direction contradicts stable peer (7.1081ms)
+✔ media collision must not link quoted ID to unrelated text on JSON reread (7.8186ms)
+✔ raw omitted image sharing target ID cannot invent a reference on reread (1.9084ms)
+ℹ tests 54
+ℹ pass 54
+ℹ fail 0
+ℹ skipped 0
+test_identity_qa.py
+Ran 1 test in 0.000s
+OK
+test_wetrace_import.py
+Ran 8 tests in 0.250s
+OK
+test_evidence_integrity.py
+Ran 5 tests in 0.002s
+OK
+test_stage3.py
+Ran 7 tests in 2.795s
+OK
+test_adapter_wetrace.py
+Ran 6 tests in 0.502s
+OK

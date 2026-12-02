@@ -1,0 +1,19 @@
+✔ desktop CLI → compatibility JSON → browser evidence retains exact IDs, origin and speakers (393.0867ms)
+▶ one desktop batch keeps complete archives but only publishes independently importable private chats
+  ✔ manifest and all three generic formats retain every source record without clipping (157.9937ms)
+  ✔ adjacent over-limit chats and the group have no artifact, including partial files (0.7381ms)
+  ✔ production browser import: regular (8.1441ms)
+  ✔ production browser import: boundary (13.3287ms)
+✔ one desktop batch keeps complete archives but only publishes independently importable private chats (672.8017ms)
+✔ WeTrace type 50: peer call consistent (398.9778ms)
+✔ WeTrace type 50: owner call consistent (375.711ms)
+✔ WeTrace type 50: peer call marked self (343.0558ms)
+✔ WeTrace type 50: third sender appears only on call (382.2652ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1588.2641

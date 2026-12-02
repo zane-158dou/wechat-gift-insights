@@ -103,7 +103,7 @@ python -m pip install pyinstaller==6.12.0
 python packaging/build.py
 ```
 
-Windows x64：安装 Inno Setup 6.7+（6.x），在上面的冻结步骤后运行 `powershell -File packaging/windows_beta.ps1`。`dist/` 中带 `beta-windows-x64` 的 EXE、便携 ZIP 和 Setup 才是分发文件。脚本验证 PE 架构，分别执行独立 EXE、解压后的 EXE 和隔离安装后的 EXE，结果写入 `windows-smoke.json`。
+Windows 10/11 x64（使用系统 Universal CRT，不打包 Windows SDK 转发 DLL）：安装 Inno Setup 6.7+（6.x），在上面的冻结步骤后运行 `powershell -File packaging/windows_beta.ps1`。`dist/` 中带 `beta-windows-x64` 的 EXE、便携 ZIP 和 Setup 才是分发文件。脚本验证 PE 架构，分别执行独立 EXE、解压后的 EXE 和隔离安装后的 EXE，结果写入 `windows-smoke.json`。
 
 macOS：在原生 ARM64 或 Intel x86_64 主机上，安装上述依赖后直接运行 `bash packaging/mac_beta.sh`（脚本内含冻结步骤）。`release/` 中的 `.app.zip` 用于保留 APP 可执行位与符号链接；也可选择同架构 DMG。两种容器分别解压/只读挂载，在对应平台运行包内 `--self-test`。不要把 Windows 上的交叉生成文件当作 Mac 实测产物。
 

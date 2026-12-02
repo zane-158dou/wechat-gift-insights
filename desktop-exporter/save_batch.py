@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 import shutil
@@ -57,7 +58,30 @@ def save_batch(source, parent, cancel=None, *, manifest=None):
                     out.write(block)
             return dst
 
-        shutil.copytree(source, copy, copy_function=copy_file)
+        allowed = None
+        if manifest is not None:
+            names = set(manifest['outputs']) | {'manifest.json'}
+            names.update(item['file'] for item in manifest['shili_private_chat_files'] if item['status'] == 'ready')
+            allowed = {Path(name) for name in names}
+            if any(p.anchor or '..' in p.parts for p in allowed):
+                raise ExportError('清单包含无效路径，未保存。')
+
+        def check_entries(directory, entries):
+            for name in entries:
+                p = Path(directory) / name
+                info = p.lstat()
+                rel = p.relative_to(source)
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ExportError('暂存区包含链接，未保存。')
+                if stat.S_ISDIR(info.st_mode):
+                    valid = allowed is None or rel == Path('shili-private-chats')
+                else:
+                    valid = stat.S_ISREG(info.st_mode) and (allowed is None or rel in allowed)
+                if not valid:
+                    raise ExportError('暂存区包含非预期项目，未保存。')
+            return ()
+
+        shutil.copytree(source, copy, copy_function=copy_file, ignore=check_entries)
         if manifest is not None: verify_copy(copy, manifest, cancel)
         _check_cancel(cancel)
         if dest.exists():

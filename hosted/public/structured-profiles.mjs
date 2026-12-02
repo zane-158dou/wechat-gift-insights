@@ -304,7 +304,7 @@ function normalizedRows(parsed) {
     if (Number.isFinite(row.stamp)) previous=row;
   }
   const native=new Map();
-  for(const row of rows)if(row.serverId && row.serverId!=='0')native.set(row.serverId,native.has(row.serverId)?null:row.id);
+  for(const row of parsed.rows)if(row.serverId && row.serverId!=='0')native.set(row.serverId,native.has(row.serverId)||!row.eligible?null:row.id);
   for(const row of rows) {
     const target=native.get(row.replyToServerId);
     if(target && target!==row.id)row.reply_to=target;

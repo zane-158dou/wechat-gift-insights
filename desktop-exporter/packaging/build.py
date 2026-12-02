@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from runtime_notices import collect, verify_bundle
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'ShiliWeChatExporter'
@@ -27,10 +29,15 @@ def build():
     if struct.calcsize('P') != 8 or arch != expected:
         raise SystemExit(f'Wrong build interpreter: expected 64-bit {expected}, found {platform.platform()} / {arch}')
 
-    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', NAME,
-                    '--windowed', '--distpath', str(DIST), '--workpath', str(ROOT / 'build'),
-                    '--specpath', str(ROOT / 'build'), '--paths', str(ROOT), *options,
-                    str(ROOT / 'exporter.py')], check=True, cwd=ROOT)
+    notices = collect(ROOT / 'release')  # Already uploaded by CI's release/*.txt rule.
+    cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+           '--distpath', str(DIST), '--workpath', str(ROOT / 'build')]
+    if sys.platform == 'win32':
+        cmd.append(str(ROOT / 'packaging' / 'windows_system_ucrt.spec'))
+    else:
+        cmd.extend(['--name', NAME, '--windowed', '--specpath', str(ROOT / 'build'),
+                    '--paths', str(ROOT), *options, '--add-data', f'{notices}{os.pathsep}.', str(ROOT / 'exporter.py')])
+    subprocess.run(cmd, check=True, cwd=ROOT)
     if sys.platform == 'win32':
         with (DIST / (NAME + '.exe')).open('rb') as binary:
             binary.seek(0x3c)
@@ -41,6 +48,7 @@ def build():
         binary = DIST / (NAME + '.app') / 'Contents/MacOS' / NAME
         if subprocess.check_output(['lipo', '-archs', binary], text=True).strip() != arch:
             raise SystemExit(f'Expected a thin {arch} app executable')
+    verify_bundle(DIST, NAME, notices, sys.platform)
 
 
 if __name__ == '__main__':

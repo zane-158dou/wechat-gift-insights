@@ -1,0 +1,12 @@
+E729A62187062FBAB09C3B2F3043CCE629C4F8AA5DB668426F5E12CB7847B55C
+✖ WDA archive retains both rows but foreign outgoing account cannot publish (1517.7953ms)
+ℹ tests 1
+ℹ pass 0
+ℹ fail 1
+ℹ skipped 0
+✖ WDA archive retains both rows but foreign outgoing account cannot publish (1517.7953ms)
+  +   'ready'
+  -   'skipped'
+    actual: [ 'ready' ],
+    expected: [ 'skipped' ],
+

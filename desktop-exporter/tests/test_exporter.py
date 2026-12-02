@@ -13,7 +13,7 @@ from exporter import LocalAPI, ExportError, convert, sha256_file, date_bound
 def sample_archive():
     out = io.BytesIO()
     rows = [
-        {"serverId":"10001", "senderUsername":"self", "senderDisplayName":"Alice", "isSent":True,"createTime":1765000000,"renderType":"text","content":"\u60f3\u4e70\u4e00\u672c\u4e66"},
+        {"serverId":"10001", "senderUsername":"demo", "senderDisplayName":"Alice", "isSent":True,"createTime":1765000000,"renderType":"text","content":"\u60f3\u4e70\u4e00\u672c\u4e66"},
         {"serverId":"10002", "senderUsername":"friend", "senderDisplayName":"Bob", "isSent":False,"createTime":1765000060,"renderType":"voice","content":"[voice]","voiceTranscript":"\u6211\u4e5f\u559c\u6b22\u8bfb\u4e66"},
         {"serverId":"10003", "senderUsername":"friend", "isSent":False,"createTime":1765000090,"renderType":"text","content":"=1+1"},
     ]
@@ -22,7 +22,7 @@ def sample_archive():
     meta = {'schemaVersion':1,'account':'demo','exportedAt':'2026-01-01','filters':{},'conversation':{'username':'friend','displayName':'Bob','isGroup':False},'messages':rows+[rows[0]]}
     with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr('conversations/0001_Bob/messages.json',json.dumps(meta,ensure_ascii=False))
-        z.writestr('manifest.json',json.dumps({'schemaVersion':1,'account':'demo','exportId':'demo','format':'json','stats':{'messages':4,'conversations':1}}))
+        z.writestr('manifest.json',json.dumps({'schemaVersion':1,'account':'demo','exportId':'id1','format':'json','stats':{'messages':4,'conversations':1}}))
     return out.getvalue()
 
 class TestConvert(unittest.TestCase):

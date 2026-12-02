@@ -1,0 +1,180 @@
+python : test_foreign_partial_or_malformed (test_adapter_wetrace.WeTraceTest.test_foreign_partial_or_malformed) ... ok
+所在位置 行:1 字符: 316
++ ... HONUTF8='1';python -m unittest discover -s tests -v *> ../qa/evidence ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_foreign_pa...lformed) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_identity_time_and_source_position (test_adapter_wetrace.WeTraceTest.test_identity_time_and_source_position) ... ok
+test_reference_and_transcript_are_not_message_text (test_adapter_wetrace.WeTraceTest.test_reference_and_transcript_are_
+not_message_text) ... ok
+test_unknowns_stay_null (test_adapter_wetrace.WeTraceTest.test_unknowns_stay_null) ... ok
+test_zip_reads_only_root_payload (test_adapter_wetrace.WeTraceTest.test_zip_reads_only_root_payload) ... ok
+test_zip_strict_source_and_grammar (test_adapter_wetrace.WeTraceTest.test_zip_strict_source_and_grammar) ... ok
+test_mock_end_to_end (test_exporter.TestBridge.test_mock_end_to_end) ... ok
+test_no_unselected (test_exporter.TestBridge.test_no_unselected) ... ok
+test_20000_jsonl (test_exporter.TestConvert.test_20000_jsonl) ... ok
+test_csv (test_exporter.TestConvert.test_csv) ... ok
+test_dates (test_exporter.TestConvert.test_dates) ... ok
+test_group_never_exports_profile_file (test_exporter.TestConvert.test_group_never_exports_profile_file) ... ok
+test_invalid_archive (test_exporter.TestConvert.test_invalid_archive) ... ok
+test_invalid_atomic (test_exporter.TestConvert.test_invalid_atomic) ... ok
+test_shili_private_contract (test_exporter.TestConvert.test_shili_private_contract) ... ok
+test_unknown_and_repeated (test_exporter.TestConvert.test_unknown_and_repeated) ... ok
+test_wda_zip_and_integrity (test_exporter.TestConvert.test_wda_zip_and_integrity) ... ok
+test_bad_format_and_reversed_range (test_gui_model.TestDatesAndLabels.test_bad_format_and_reversed_range) ... ok
+test_empty_range_is_valid (test_gui_model.TestDatesAndLabels.test_empty_range_is_valid) ... ok
+test_range_label (test_gui_model.TestDatesAndLabels.test_range_label) ... ok
+test_valid_and_same_day_ranges (test_gui_model.TestDatesAndLabels.test_valid_and_same_day_ranges) ... ok
+test_default_kind_is_all (test_gui_model.TestFilters.test_default_kind_is_all) ... ok
+test_query_matches_name_or_id_case_insensitively (test_gui_model.TestFilters.test_query_matches_name_or_id_case_insensi
+tively) ... ok
+test_single_and_group_kinds (test_gui_model.TestFilters.test_single_and_group_kinds) ... ok
+test_unknown_kind_rejected (test_gui_model.TestFilters.test_unknown_kind_rejected) ... ok
+test_missing_lines_report_duplicate_removal (test_gui_model.TestResultText.test_missing_lines_report_duplicate_removal)
+ ... ok
+test_options_lines_show_defaults (test_gui_model.TestResultText.test_options_lines_show_defaults) ... ok
+test_preview_is_bounded_and_marks_transcripts (test_gui_model.TestResultText.test_preview_is_bounded_and_marks_transcri
+pts) ... ok
+test_private_file_lines_name_both_parties (test_gui_model.TestResultText.test_private_file_lines_name_both_parties) ...
+ ok
+test_result_lines_report_counts_and_participants (test_gui_model.TestResultText.test_result_lines_report_counts_and_par
+ticipants) ... ok
+test_skipped_private_file_gets_plain_reason (test_gui_model.TestResultText.test_skipped_private_file_gets_plain_reason)
+ ... ok
+test_export_preflight_requires_consent_and_files (test_gui_smoke.TestGuiSmoke.test_export_preflight_requires_consent_an
+d_files) ... ok
+test_file_export_path_produces_reviewable_result (test_gui_smoke.TestGuiSmoke.test_file_export_path_produces_reviewable
+_result) ... ok
+test_five_steps_gate_navigation (test_gui_smoke.TestGuiSmoke.test_five_steps_gate_navigation) ... ok
+test_local_route_needs_connection_and_selection (test_gui_smoke.TestGuiSmoke.test_local_route_needs_connection_and_sele
+ction) ... ok
+test_ambiguous_native_ids_and_conflict (test_incremental_acceptance.IncrementalAcceptance.test_ambiguous_native_ids_and
+_conflict) ... ok
+test_capacity (test_incremental_acceptance.IncrementalAcceptance.test_capacity) ... ok
+test_cumulative_and_replay (test_incremental_acceptance.IncrementalAcceptance.test_cumulative_and_replay) ... ok
+test_malformed_input_never_published (test_incremental_acceptance.IncrementalAcceptance.test_malformed_input_never_publ
+ished) ... ok
+test_process_death_inside_publication (test_incremental_acceptance.IncrementalAcceptance.test_process_death_inside_publ
+ication) ... ok
+test_process_death_then_resume (test_incremental_acceptance.IncrementalAcceptance.test_process_death_then_resume) ... o
+k
+test_bounded_line_batch_and_duplicate_keys (test_incremental_unit.IncrementalTests.test_bounded_line_batch_and_duplicat
+e_keys) ... ok
+test_cancel_checkpoint_resume_and_writer (test_incremental_unit.IncrementalTests.test_cancel_checkpoint_resume_and_writ
+er) ... ok
+test_edit_after_last_progress_rolls_back (test_incremental_unit.IncrementalTests.test_edit_after_last_progress_rolls_ba
+ck) ... ok
+test_identity_scope_conflict_fallback_and_manifest (test_incremental_unit.IncrementalTests.test_identity_scope_conflict
+_fallback_and_manifest) ... ok
+test_keyboard_interrupt_and_latest_resumed_attempt (test_incremental_unit.IncrementalTests.test_keyboard_interrupt_and_
+latest_resumed_attempt) ... ok
+test_keyboard_interrupt_in_publication_rolls_back (test_incremental_unit.IncrementalTests.test_keyboard_interrupt_in_pu
+blication_rolls_back) ... ok
+test_malformed_then_different_digest (test_incremental_unit.IncrementalTests.test_malformed_then_different_digest) ... 
+ok
+test_refuse_external_or_empty_files (test_incremental_unit.IncrementalTests.test_refuse_external_or_empty_files) ... ok
+test_retry_rechecks_consent (test_qa_authorization.AuthorizationTests.test_retry_rechecks_consent) ... ok
+test_unlisted_private_file_is_not_copied (test_qa_authorization.AuthorizationTests.test_unlisted_private_file_is_not_co
+pied) ... ok
+test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_reques
+t_before_publication) ... ok
+test_manifest_appears_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_appears_after_che
+ckpoint) ... ok
+test_manifest_replaced_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_replaced_after_c
+heckpoint) ... ok
+test_new_archive_must_not_consume_existing_sidecar (test_qa_incremental_review.IndependentArchiveQA.test_new_archive_mu
+st_not_consume_existing_sidecar) ... ok
+test_permuted_merge_first_winner_sql_oracle (test_qa_incremental_review.IndependentArchiveQA.test_permuted_merge_first_
+winner_sql_oracle) ... ok
+test_failed_download_preserves_other_file (test_qa_wda_contract.TestWdaContract.test_failed_download_preserves_other_fi
+le) ... ok
+test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) ... ok
+test_all_excluded_is_an_error (test_stage1.TestContentOptions.test_all_excluded_is_an_error) ... ok
+test_defaults_keep_everything (test_stage1.TestContentOptions.test_defaults_keep_everything) ... ok
+test_exclude_non_text_counts_exclusions (test_stage1.TestContentOptions.test_exclude_non_text_counts_exclusions) ... ok
+test_exclude_quotes_and_transcripts (test_stage1.TestContentOptions.test_exclude_quotes_and_transcripts) ... ok
+test_unknown_option_rejected (test_stage1.TestContentOptions.test_unknown_option_rejected) ... ok
+test_voice_without_transcript_is_non_text (test_stage1.TestContentOptions.test_voice_without_transcript_is_non_text) ..
+. ok
+test_cancel_before_request_makes_no_call (test_stage1.TestLocalAPICancel.test_cancel_before_request_makes_no_call) ... 
+ok
+test_cancel_during_polling_keeps_no_partial_file (test_stage1.TestLocalAPICancel.test_cancel_during_polling_keeps_no_pa
+rtial_file) ... ok
+test_cancel_before_start_publishes_nothing (test_stage1.TestProgressAndCancel.test_cancel_before_start_publishes_nothin
+g) ... ok
+test_cancel_midway_removes_staging (test_stage1.TestProgressAndCancel.test_cancel_midway_removes_staging) ... ok
+test_progress_events_are_structured (test_stage1.TestProgressAndCancel.test_progress_events_are_structured) ... ok
+test_naive_timestamps_have_no_date_range (test_stage1.TestValidationSummary.test_naive_timestamps_have_no_date_range) .
+.. ok
+test_summary_for_synthetic_archive (test_stage1.TestValidationSummary.test_summary_for_synthetic_archive) ... ok
+test_collision_before_options (test_stage3.Stage3.test_collision_before_options) ... ok
+test_conflicts_even_if_excluded (test_stage3.Stage3.test_conflicts_even_if_excluded) ... ok
+test_four_adapters (test_stage3.Stage3.test_four_adapters) ... ok
+test_group_limit_and_unknown_time (test_stage3.Stage3.test_group_limit_and_unknown_time) ... ok
+test_no_fallback_on_count_mismatch (test_stage3.Stage3.test_no_fallback_on_count_mismatch) ... ok
+test_one_sided_or_placeholder_only_peer_not_ready (test_stage3.Stage3.test_one_sided_or_placeholder_only_peer_not_ready
+) ... ok
+test_vendor_source_locators_and_archive_counts (test_stage3.Stage3.test_vendor_source_locators_and_archive_counts) ... 
+ok
+test_cancel_copy_never_publishes_prefix (test_stage4_entrypoints.EntryPoints.test_cancel_copy_never_publishes_prefix) .
+.. ok
+test_changed_input_never_publishes_batch (test_stage4_entrypoints.EntryPoints.test_changed_input_never_publishes_batch)
+ ... ok
+test_cli_replay_and_failure_status (test_stage4_entrypoints.EntryPoints.test_cli_replay_and_failure_status) ... ok
+test_manifest_rejects_whole_line_truncation_and_count_mismatch (test_stage4_entrypoints.EntryPoints.test_manifest_rejec
+ts_whole_line_truncation_and_count_mismatch) ... ok
+test_real_tk_timer_runs_while_archive_worker_waits (test_stage4_entrypoints.EntryPoints.test_real_tk_timer_runs_while_a
+rchive_worker_waits) ... ok
+test_auto_zip_not_constrained_by_unrelated_adapter (test_stage4_review.ReviewRegressions.test_auto_zip_not_constrained_
+by_unrelated_adapter) ... ok
+test_oversize_normalized_line_not_published (test_stage4_review.ReviewRegressions.test_oversize_normalized_line_not_pub
+lished) ... ok
+test_publish_does_not_replace_existing_empty_directory (test_stage4_review.ReviewRegressions.test_publish_does_not_repl
+ace_existing_empty_directory) ... ok
+test_save_checks_actual_copy_against_original_manifest (test_stage4_review.ReviewRegressions.test_save_checks_actual_co
+py_against_original_manifest) ... ok
+test_snapshot_label_matches_bytes_despite_transient_source_replacement (test_stage4_review.ReviewRegressions.test_snaps
+hot_label_matches_bytes_despite_transient_source_replacement) ... ok
+test_archive_names_and_mixed_formats (test_stage4_streams.StreamTests.test_archive_names_and_mixed_formats) ... ok
+test_csv_multiline_byte_budgets (test_stage4_streams.StreamTests.test_csv_multiline_byte_budgets) ... ok
+test_directory_rejected_before_index_allocation (test_stage4_streams.StreamTests.test_directory_rejected_before_index_a
+llocation) ... ok
+test_generic_encoded_line_boundary_and_physical_locator (test_stage4_streams.StreamTests.test_generic_encoded_line_boun
+dary_and_physical_locator) ... ok
+test_line_read_stops_before_tail (test_stage4_streams.StreamTests.test_line_read_stops_before_tail) ... ok
+test_moect_header_body_and_late_count (test_stage4_streams.StreamTests.test_moect_header_body_and_late_count) ... ok
+test_plain_document_limit_and_detection_probe (test_stage4_streams.StreamTests.test_plain_document_limit_and_detection_
+probe) ... ok
+test_selected_member_size_and_crc (test_stage4_streams.StreamTests.test_selected_member_size_and_crc) ... ok
+test_sqlite_requires_standalone_snapshot (test_stage4_streams.StreamTests.test_sqlite_requires_standalone_snapshot) ...
+ ok
+test_wda_iteration_reads_each_selected_document_once (test_stage4_streams.StreamTests.test_wda_iteration_reads_each_sel
+ected_document_once) ... ok
+test_file_budget_rejects_entire_conversation (test_stage5_limits.WebsiteFileLimits.test_file_budget_rejects_entire_conv
+ersation) ... ok
+test_row_limit_uses_source_count_even_when_retained_rows_are_fewer (test_stage5_limits.WebsiteFileLimits.test_row_limit
+_uses_source_count_even_when_retained_rows_are_fewer) ... ok
+test_token_size_is_raw_json_utf16_including_escapes (test_stage5_limits.WebsiteFileLimits.test_token_size_is_raw_json_u
+tf16_including_escapes) ... ok
+test_buttons_export_then_save_verified_batch (test_stage6_gui_flow.FivePageFlow.test_buttons_export_then_save_verified_
+batch) ... ok
+test_worker_cancel_then_retry_real_conversion (test_stage6_gui_flow.FivePageFlow.test_worker_cancel_then_retry_real_con
+version) ... <home>\AppData\Local\Programs\Python\Python313\Lib\unittest\mock.py:2245: ResourceWarning: unclose
+d database in <sqlite3.Connection object at 0x00000285E419D6C0>
+  def __init__(self, name, parent):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<home>\AppData\Local\Programs\Python\Python313\Lib\unittest\mock.py:2245: ResourceWarning: unclosed database in
+ <sqlite3.Connection object at 0x00000285E419D120>
+  def __init__(self, name, parent):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_plaintext_sqlite (test_v02.TestV02.test_plaintext_sqlite) ... ok
+test_reject_encrypted_database (test_v02.TestV02.test_reject_encrypted_database) ... ok
+test_reject_non_exchange_database (test_v02.TestV02.test_reject_non_exchange_database) ... ok
+test_same_filename_different_sources (test_v02.TestV02.test_same_filename_different_sources) ... ok
+
+----------------------------------------------------------------------
+Ran 107 tests in 38.408s
+
+OK

@@ -1,0 +1,13 @@
+python : test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_mat
+ch_request_before_publication) ... ok
+所在位置 行:1 字符: 296
++ ... op-exporter;python -m unittest discover -s tests -p test_qa_download_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_archive_mu...ication) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+----------------------------------------------------------------------
+Ran 1 test in 0.235s
+
+OK

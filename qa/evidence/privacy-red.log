@@ -1,0 +1,25 @@
+python : test_retry_rechecks_consent (test_qa_authorization.AuthorizationTests.test_retry_rechecks_consent) ... ok
+所在位置 行:1 字符: 664
++ ... p-exporter";python -m unittest discover -s tests -p test_qa_authoriza ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_retry_rech...consent) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_unlisted_private_file_is_not_copied (test_qa_authorization.AuthorizationTests.test_unlisted_private_file_is_not_co
+pied) ... FAIL
+
+======================================================================
+FAIL: test_unlisted_private_file_is_not_copied (test_qa_authorization.AuthorizationTests.test_unlisted_private_file_is_
+not_copied)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>\qa-baseline-e3026f1c-8a55-40e6-a9cb-0c409a44
+84c5\desktop-exporter\tests\test_qa_authorization.py", line 24, in test_unlisted_private_file_is_not_copied
+    with self.assertRaises(ExportError):save_batch(batch,out,manifest=manifest)
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: ExportError not raised
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.181s
+
+FAILED (failures=1)
