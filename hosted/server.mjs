@@ -185,7 +185,7 @@ export function createApp({assets={},fetchImpl=(...args)=>globalThis.fetch(...ar
         honcho:{available:true,mode:'visitor-key',configured:false,base_url:'https://api.honcho.dev',allowed_hosts:[...honchoHosts],max_batch_messages:100},
         pro:{mode:proMode,available:proMode==='trial'||(proMode==='licensed'&&Boolean(env.WGI_LICENSE_SECRET?.length>=32)),entitled:proMode==='trial'||Boolean(license),custom_providers:Object.values(PROVIDERS).map(({url,...v})=>v),payment_configured:false,max_batch_chars:12000,max_batch_messages:100,max_batches:12,full_analysis:true,pipeline:'profiles-v2'},
         analysis:{semantic_audit:true,concurrency:2,checkpoint:'download',browser_model:false,usage:'provider_reported_tokens',source_coverage:'characters_and_messages'},
-        user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,preview_page:100},
+        user,limits:{max_messages:60000,max_input_bytes:32*1024*1024,max_zip_bytes:512*1024*1024,max_data_js_zip_bytes:1024**3,preview_page:100},
       });
       if(request.method==='GET'&&path==='/api/health')return json({status:'ok',version:APP_VERSION});
       if(request.method==='GET'&&path==='/api/quota'){

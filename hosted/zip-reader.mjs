@@ -1,5 +1,5 @@
-/* Selective Wetrace ZIP reader. Only chats/*.json is read; media is never inflated. */
-const MAX_ZIP_BYTES=512*1024*1024;
+/* Select one chat from the directory without opening any media entries. */
+export const MAX_ZIP_BYTES=512*1024*1024, MAX_DATA_JS_ZIP_BYTES=1024*1024*1024;
 const MAX_CHAT_JSON_BYTES=32*1024*1024;
 // Deflate can be slightly larger than its input. Bound the compressed range
 // independently of the advertised output size before reading any payload.
@@ -17,9 +17,25 @@ async function readPart(file,start,count){
   ensure(bytes.length===count,'ZIP 文件读取不完整，请重新选择文件。');
   return bytes;
 }
+// Strip only the fixed ASCII envelope. The caller still validates the entire JSON
+// array with its bounded JSON parser, preserving string escapes and 64-bit IDs.
+function chatArray(bytes){
+  let i=0,end=bytes.length;
+  const space=b=>b===32||b===9||b===10||b===13;
+  const skip=()=>{while(i<end&&space(bytes[i]))i++;};
+  const error='data.js 必须仅包含 window.CHAT_DATA = JSON数组;';
+  skip();
+  for(const c of 'window.CHAT_DATA')ensure(bytes[i++]===c.charCodeAt(0),error);
+  skip();ensure(bytes[i++]===61,error);skip();ensure(bytes[i]===91,error);
+  while(end>i&&space(bytes[end-1]))end--;
+  ensure(bytes[--end]===59,error);
+  while(end>i&&space(bytes[end-1]))end--;
+  ensure(bytes[end-1]===93,error);
+  return bytes.subarray(i,end);
+}
 export async function extractWetraceJsonFromZip(file){
   ensure(file&&Number.isSafeInteger(file.size)&&typeof file.slice==='function','请选择 Wetrace ZIP 文件。');
-  ensure(file.size>22&&file.size<=MAX_ZIP_BYTES,'ZIP 文件需小于 512 MiB；超过限制时可手动解压 chats/*.json 上传。');
+  ensure(file.size>22&&file.size<=MAX_DATA_JS_ZIP_BYTES,'ZIP 文件最大支持 1 GiB。');
   // Most exports have no ZIP comment; read only the fixed trailer first.
   let size=22,start=file.size-size,tail=await readPart(file,start,size);
   if(u32(new DataView(tail.buffer,tail.byteOffset,tail.byteLength),0)!==0x06054b50||u16(new DataView(tail.buffer,tail.byteOffset,tail.byteLength),20)!==0){
@@ -45,16 +61,17 @@ export async function extractWetraceJsonFromZip(file){
     const nameBytes=dir.subarray(cursor+46,cursor+46+nameLen);
     let name;
     try{name=utf8.decode(nameBytes);}catch{throw new Error('ZIP 文件名不是 UTF-8，请手动解压后上传聊天 JSON。');}
-    if(/(?:^|\/)chats\/[^/]+\.json$/iu.test(name)){
+    if((name==='data.js' && nameBytes.length===7)||/(?:^|\/)chats\/[^/]+\.json$/iu.test(name)){
       ensure(u16(view,cursor+34)===0,'暂不支持分卷 ZIP，请手动解压后上传聊天 JSON。');
       matches.push({name,nameBytes,flags,method,checksum,compressed,uncompressed,localOffset});
     }
     cursor=end;
   }
   ensure(cursor===dir.length,'ZIP 中央目录长度与条目数量不一致。');
-  ensure(matches.length>0,'ZIP 中未找到 chats/*.json；请从 Wetrace 导出 JSON，或检查文件夹结构。');
-  ensure(matches.length===1,'ZIP 包含多个聊天 JSON，请解压并单独选择需要分析的 chats/*.json。');
+  ensure(matches.length>0,'ZIP 中未找到 chats/*.json 或根目录 data.js。');
+  ensure(matches.length===1,'ZIP 包含多个聊天来源，请单独导出一个单聊。');
   const entry=matches[0];
+  ensure(file.size<=MAX_ZIP_BYTES||entry.name==='data.js','仅根目录 data.js 单聊 ZIP 可超过 512 MiB。');
   ensure(!(entry.flags&(1|0x40|0x2000)),'暂不支持加密 ZIP，请解压后单独上传聊天 JSON。');
   ensure(entry.method===0||entry.method===8,'聊天 JSON 使用了不支持的 ZIP 压缩方式。');
   ensure(entry.compressed!==0xffffffff&&entry.uncompressed!==0xffffffff&&entry.uncompressed<=MAX_CHAT_JSON_BYTES,'聊天 JSON 解压后超过 32 MiB，需分段导出。');
@@ -110,5 +127,5 @@ export async function extractWetraceJsonFromZip(file){
   }
   ensure(uncompressed.byteLength===entry.uncompressed,'ZIP 聊天 JSON 的解压长度不符。');
   ensure(crc32(uncompressed)===entry.checksum,'ZIP 聊天 JSON 的 CRC 校验失败。');
-  return {bytes:uncompressed,sourceName:entry.name};
+  return {bytes:entry.name==='data.js'?chatArray(uncompressed):uncompressed,sourceName:entry.name};
 }
