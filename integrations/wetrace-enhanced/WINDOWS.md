@@ -22,9 +22,23 @@ python integrations/wetrace-enhanced/restore.py wetrace-dev
 
 脚本依次运行拾礼 JS 测试、锁文件安装、React 构建、Go 回归测试、Go 服务编译、WebView2 宿主编译，保留 DPI manifest 与 .exe.config，生成独立的 Windows x64 ZIP 和 SHA-256。运行 `WeTrace-Shili-Client.exe` 时选择此前已获授权的 WeTrace 工作目录（不是微信账号目录）。新包没有合成 demo 数据、旧工作目录或账号配置；不要把任何私人工作目录复制到工件中。
 
+## 可选 MSI 安装包
+
+便携 ZIP 可直接解压运行，不需要 MSI。从同一次构建输出的便携目录生成 MSI（需准备 WiX Toolset 3.14 的 `candle.exe` 和 `light.exe`）：
+
+```powershell
+& integrations/wetrace-enhanced/build-installer.ps1 `
+  -Package client-build/WeTrace-Shili-Client -Output installer-build `
+  -WixBin 'C:\path\to\WiX\bin'
+```
+
+输出 `WeTrace-Shili-Client-beta-windows-x64.msi` 和对应的 `.sha256`。这仍是未签名的 Windows x64 beta，安装前请核对 SHA-256。MSI 不安装 .NET Framework 4.8 或 Microsoft Edge WebView2 Runtime，运行前须自行安装这两项依赖。
+
+双击 MSI 即可为当前 Windows 用户安装到 `%LOCALAPPDATA%\WeTrace-Shili-Client-Beta`，再从开始菜单启动。退出客户端后可在 Windows「已安装的应用」中卸载；卸载不清理使用时生成的用户数据，也不会修改所选的 WeTrace 工作目录。不支持就地升级，安装另一版 beta 前请先卸载现有 beta。
+
 ## CI
 
-[WeTrace 内嵌客户端构建](https://github.com/zane-158dou/wechat-gift-insights/actions/workflows/wetrace-client.yml) 使用 Windows 原生 x64 runner，以固定基线恢复覆盖层。工件命名为 `wetrace-shili-client-windows-x64`，与 `shili-exporter-beta-*` 严格区分。仅在全部编译和测试步骤成功后上传；Actions 工件存在保留期。
+[WeTrace 内嵌客户端构建](https://github.com/zane-158dou/wechat-gift-insights/actions/workflows/wetrace-client.yml) 使用 Windows 原生 x64 runner，以固定基线恢复覆盖层。工件命名为 `wetrace-shili-client-windows-x64`，与 `shili-exporter-beta-*` 严格区分。仅在全部编译和测试步骤成功后上传便携包；CI 不生成可选 MSI，Actions 工件存在保留期。
 
 ## 验收边界
 
