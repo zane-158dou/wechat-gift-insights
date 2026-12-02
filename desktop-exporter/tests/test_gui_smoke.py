@@ -27,32 +27,32 @@ class TestGuiSmoke(unittest.TestCase):
         except tk.TclError:
             pass
 
-    def test_six_steps_gate_navigation(self):
+    def test_five_steps_gate_navigation(self):
         app = gui.App(self.root)
-        self.assertEqual(len(app.pages), 6)
+        self.assertEqual(gui.STEP_NAMES, ["首页", "会话选择", "导出设置", "导出进度", "导出结果"])
+        self.assertEqual(len(app.pages), 5)
+        self.assertEqual(app.btn_next.cget("text"), "导出至拾礼")
         self.assertEqual(app.step, 0)
         app.go_next()
-        self.assertEqual(app.step, 1)
-        app.go_next()
-        self.assertEqual(app.step, 1, "consent is required before selection")
+        self.assertEqual(app.step, 0, "consent is required before selection")
         app.consent.set(True)
         app.go_next()
-        self.assertEqual(app.step, 2)
-        app.go_back()
         self.assertEqual(app.step, 1)
+        app.go_back()
+        self.assertEqual(app.step, 0)
 
     def test_local_route_needs_connection_and_selection(self):
         app = gui.App(self.root)
         app.consent.set(True)
-        app.show_step(2)
-        self.assertFalse(app.can_advance(2)[0])
+        app.show_step(gui.SELECT)
+        self.assertFalse(app.can_advance(gui.SELECT)[0])
         app.connected = True
         app.account.set("demo")
-        self.assertFalse(app.can_advance(2)[0], "still needs at least one selected conversation")
+        self.assertFalse(app.can_advance(gui.SELECT)[0], "still needs at least one selected conversation")
         app.selected = {"friend"}
-        self.assertTrue(app.can_advance(2)[0])
+        self.assertTrue(app.can_advance(gui.SELECT)[0])
         app.start.set("2026-02-01"); app.end.set("2026-01-01")
-        self.assertFalse(app.can_advance(2)[0], "reversed date range must block")
+        self.assertFalse(app.can_advance(gui.SELECT)[0], "reversed date range must block")
 
     def test_export_preflight_requires_consent_and_files(self):
         app = gui.App(self.root)
@@ -77,12 +77,26 @@ class TestGuiSmoke(unittest.TestCase):
         final, manifest = job(lambda event: None, cancel)
         self.assertTrue((final / "messages.jsonl").exists())
         app.after_export((final, manifest))
-        self.assertEqual(app.step, 5)
+        self.assertEqual(app.step, 4)
         text = app.result_text.get("1.0", "end")
         self.assertIn("导出消息：3 条", text)
         self.assertIn("暂存在本机", text)
         preview = app.preview_text.get("1.0", "end")
         self.assertIn("想买一本书", preview)
+        self.assertIn("SHA-256", text)
+        app.go_back()
+        app.go_back()
+        app.go_back()
+        self.assertEqual(app.step, gui.SELECT)
+        app.clear_files()
+        app.go_next()
+        self.assertEqual(app.step, gui.SELECT)
+        app.files = [str(archive)]
+        app.go_next()
+        app.go_next()
+        app.go_next()
+        self.assertEqual(app.step, gui.RUN, "reselected scope requires a fresh export")
+        self.assertTrue(app.btn_next.instate(["disabled"]))
         app.discard_result()
         self.assertFalse(final.exists())
         app.render_result()

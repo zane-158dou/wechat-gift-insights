@@ -1,14 +1,47 @@
-"""Build on the target OS (not a cross-compiler). Outputs unsigned beta binaries."""
-import pathlib, platform, subprocess, sys, shutil
-ROOT=pathlib.Path(__file__).resolve().parents[1]
-DIST=ROOT/'dist'; DIST.mkdir(exist_ok=True)
-name='ShiliWeChatExporter'
-args=[sys.executable,'-m','PyInstaller','--noconfirm','--clean','--name',name,'--windowed','--distpath',str(DIST),'--workpath',str(ROOT/'build'),'--specpath',str(ROOT/'build'),'--paths',str(ROOT)]
-if sys.platform=='win32':args+=['--onefile']
-elif sys.platform=='darwin':args+=['--onedir','--osx-bundle-identifier','com.shili.wechat-exporter']
-else:raise SystemExit('Build on Windows or macOS.')
-subprocess.run(args+[str(ROOT/'exporter.py')],check=True,cwd=ROOT)
-if sys.platform=='darwin':
-    app=DIST/(name+'.app'); target=DIST/(name+'-macos-'+platform.machine()+'.dmg')
-    if target.exists():target.unlink()
-    subprocess.run(['hdiutil','create','-volname','Shili WeChat Exporter','-srcfolder',str(app),'-ov','-format','UDZO',str(target)],check=True)
+"""Freeze on the target OS; release wrappers package the native output."""
+import os
+import platform
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / 'dist'
+NAME = 'ShiliWeChatExporter'
+
+
+def build():
+    machine = platform.machine().lower()
+    if sys.platform == 'win32' and machine in ('amd64', 'x86_64'):
+        arch = 'x64'
+        options = ['--onefile']
+    elif sys.platform == 'darwin' and machine in ('arm64', 'x86_64'):
+        arch = machine
+        if subprocess.check_output(['sysctl', '-in', 'sysctl.proc_translated'], text=True).strip() == '1':
+            raise SystemExit('Refusing a Rosetta-translated build')
+        options = ['--onedir', '--target-arch', arch, '--osx-bundle-identifier', 'com.shili.wechat-exporter']
+    else:
+        raise SystemExit(f'Unsupported build host: {sys.platform}/{machine}')
+    expected = os.environ.get('EXPECTED_ARCH', arch)
+    if struct.calcsize('P') != 8 or arch != expected:
+        raise SystemExit(f'Wrong build interpreter: expected 64-bit {expected}, found {platform.platform()} / {arch}')
+
+    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', NAME,
+                    '--windowed', '--distpath', str(DIST), '--workpath', str(ROOT / 'build'),
+                    '--specpath', str(ROOT / 'build'), '--paths', str(ROOT), *options,
+                    str(ROOT / 'exporter.py')], check=True, cwd=ROOT)
+    if sys.platform == 'win32':
+        with (DIST / (NAME + '.exe')).open('rb') as binary:
+            binary.seek(0x3c)
+            binary.seek(int.from_bytes(binary.read(4), 'little'))
+            if binary.read(6) != b'PE\0\0\x64\x86':
+                raise SystemExit('Expected AMD64 PE executable')
+    else:
+        binary = DIST / (NAME + '.app') / 'Contents/MacOS' / NAME
+        if subprocess.check_output(['lipo', '-archs', binary], text=True).strip() != arch:
+            raise SystemExit(f'Expected a thin {arch} app executable')
+
+
+if __name__ == '__main__':
+    build()

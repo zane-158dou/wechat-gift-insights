@@ -1,24 +1,30 @@
-"""拾礼微信聊天导出客户端：六步本地图形界面（Tkinter）。
+"""拾礼微信聊天导出客户端：五步本地图形界面（Tkinter）。
 
 不内嵌浏览器，不调用云端服务。业务逻辑在 exporter.py，纯函数在 gui_model.py。
-步骤：1 选择来源 → 2 确认授权 → 3 选择对象 → 4 导出内容 → 5 执行导出 → 6 校验与保存。
 """
 import platform
 import queue
 import shutil
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter.scrolledtext import ScrolledText
 
 import gui_model as model
 from exporter import ExportCancelled, ExportError, LocalAPI, VERSION, convert, date_bound
+from exporter import ingest_selected
+from save_batch import save_batch
 
-STEP_NAMES = ["选择来源", "确认授权", "选择对象", "导出内容", "执行导出", "校验与保存"]
+ARCHIVE_JOB = '增量归档'
+
+STEP_NAMES = ["首页", "会话选择", "导出设置", "导出进度", "导出结果"]
+HOME, SELECT, OPTIONS, RUN, RESULT = range(len(STEP_NAMES))
 CONSENT_TEXT = (
     "处理范围：只处理您本人或已取得明确授权的聊天记录。只导出您主动选择的会话和时间范围，不会默认导出全部聊天。\n"
-    "本地存储：导出结果先暂存在本机临时目录。只有在第 6 步点击「保存到文件夹」后，才会写入您选择的位置；"
+    "本地存储：导出结果先暂存在本机临时目录。只有在结果页点击「保存到文件夹」后，才会写入您选择的位置；"
     "放弃结果或关闭程序时，暂存内容会被删除。\n"
     "隐私：全部处理在本机完成，不上传云端，不读取或提取数据库密钥，不绕过系统安全机制。媒体附件不会被下载。"
 )
@@ -78,6 +84,9 @@ class App:
         self.selected_text = tk.StringVar(value="已选 0 个")
         self.result = None
         self.saved_to = None
+        self.saved_manifest = None
+        self.result_current = False
+        self.source_status = tk.StringVar()
         self.last_job = None
         self.can_retry = False
         self.job_label = ""
@@ -101,12 +110,12 @@ class App:
         bar.pack(fill="x", pady=(0, 10))
         self.step_labels = [ttk.Label(bar, text="") for _ in STEP_NAMES]
         for label in self.step_labels:
-            label.pack(side="left", padx=(0, 14))
+            label.pack(side="left", padx=(0, 12))
         self.body = ttk.Frame(self.outer)
-        self.body.pack(fill="both", expand=True)
-        self.pages = [self.build_source(), self.build_consent(), self.build_select(), self.build_options(), self.build_run(), self.build_result()]
+        self.pages = [self.build_source(), self.build_select(), self.build_options(), self.build_run(), self.build_result()]
         nav = ttk.Frame(self.outer)
-        nav.pack(fill="x", pady=(10, 0))
+        nav.pack(side="bottom", fill="x", pady=(8, 0))
+        self.body.pack(fill="both", expand=True)
         self.btn_back = ttk.Button(nav, text="上一步", command=self.go_back)
         self.btn_back.pack(side="left")
         self.btn_next = ttk.Button(nav, text="下一步", command=self.go_next)
@@ -114,26 +123,49 @@ class App:
         ttk.Label(nav, textvariable=self.hint, foreground="#a33").pack(side="right", padx=12)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.show_step(0)
-        root.after(100, self.poll)
+        self.poll_id = root.after(100, self.poll)
+        root.bind("<Destroy>", self.stop_poll, add="+")
 
     # ---- pages -------------------------------------------------------
 
     def build_source(self):
         f = ttk.Frame(self.body)
-        ttk.Label(f, text=f"当前系统：{platform_name()}。请选择数据来源。", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
-        ttk.Radiobutton(f, text="本地连接：WeChatDataAnalysis（仅连接本机 127.0.0.1 服务，需先在该应用中准备好账户）", value="local", variable=self.route).pack(anchor="w", pady=(10, 4))
-        ttk.Radiobutton(f, text="导入已导出的文件：JSON ZIP、JSON、JSONL、CSV 或明文 SQLite", value="file", variable=self.route).pack(anchor="w")
-        ttk.Label(f, text="本地连接需要在第 3 步连接。文件导入不需要连接。", foreground="#555", wraplength=820, justify="left").pack(anchor="w", pady=(14, 0))
+        ttk.Label(f, text=f"数据来源  ·  {platform_name()}", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Radiobutton(f, text="WDA 联机导出　从本机 WeChatDataAnalysis 服务选择账户、会话和日期", value="local", variable=self.route).pack(anchor="w", pady=(4, 0))
+        ttk.Radiobutton(f, text="导入聊天文件　支持 WeTrace、WDA、Moect 或通用交换格式", value="file", variable=self.route).pack(anchor="w")
+        ttk.Label(f, textvariable=self.source_status, foreground="#235e65", wraplength=690).pack(anchor="w", pady=(2, 6))
+        consent_box = ttk.LabelFrame(f, text="确认授权", padding=8)
+        consent_box.pack(fill="x")
+        ttk.Label(consent_box, text=CONSENT_TEXT, wraplength=690, justify="left").pack(anchor="w")
+        ttk.Checkbutton(consent_box, text="我确认有权处理所选聊天记录，并了解上述处理范围。", variable=self.consent).pack(anchor="w", pady=(4, 0))
+        box = ttk.LabelFrame(f, text='增量归档（独立于导出向导）', padding=8)
+        box.pack(fill='x', pady=12)
+        actions = ttk.Frame(box)
+        actions.pack(anchor='w')
+        self.archive_start = ttk.Button(actions, text='导入 / 恢复 messages.jsonl…', command=self.start_archive)
+        self.archive_start.pack(side='left')
+        self.archive_cancel = ttk.Button(actions, text='取消归档', command=self.cancel_job)
+        self.archive_cancel.pack(side='left', padx=6)
+        self.archive_status = tk.StringVar(value='选择本机专用 SQLite 档案；取消后可从已提交的检查点恢复。')
+        ttk.Label(box, textvariable=self.archive_status, wraplength=780).pack(anchor='w')
         return f
 
-    def build_consent(self):
-        f = ttk.Frame(self.body)
-        text = tk.Text(f, height=10, wrap="word")
-        text.pack(fill="x")
-        text.insert("1.0", CONSENT_TEXT)
-        text.configure(state="disabled")
-        ttk.Checkbutton(f, text="我确认：以上范围准确，且我有权处理所选聊天记录。", variable=self.consent).pack(anchor="w", pady=12)
-        return f
+    def start_archive(self):
+        if self.busy: return
+        source = filedialog.askopenfilename(title='选择标准导出 messages.jsonl', filetypes=[('标准消息', 'messages.jsonl')])
+        if not source: return
+        archive = filedialog.asksaveasfilename(title='选择新建或已有的专用档案（不会覆盖原档案）', defaultextension='.sqlite', filetypes=[('SQLite', '*.sqlite *.sqlite3 *.db')], confirmoverwrite=False)
+        if not archive: return
+        if self._pending and Path(archive).resolve().is_relative_to(self._pending.resolve()):
+            messagebox.showerror('不能使用暂存区', '请将持久档案放在导出暂存区以外。'); return
+        if not messagebox.askokcancel('授权与明文存储', f'输入：{source}\n档案：{archive}\n\n确认有权处理这些记录？档案和恢复检查点均为本地持久明文，关闭程序不会删除。', default='cancel'): return
+        self.archive_status.set('正在核验输入…')
+        self.run_job(ARCHIVE_JOB, lambda progress, cancel: ingest_selected(source, archive, progress=progress, cancel=cancel), on_success=self.after_archive)
+
+    def after_archive(self, result):
+        if result.get('status') != 'complete':
+            self.archive_status.set('归档未完成，请检查任务记录。'); return
+        self.archive_status.set('归档已提交：新增 {added:,}，重复 {unchanged:,}，冲突 {conflicts:,}，共 {total:,} 条。'.format(**result))
 
     def build_select(self):
         f = ttk.Frame(self.body)
@@ -152,7 +184,7 @@ class App:
         self.account_box.pack(side="left")
         ttk.Label(conn, textvariable=self.connect_status, wraplength=820, justify="left").pack(anchor="w", pady=(6, 0))
 
-        pick = ttk.LabelFrame(self.select_local, text="2. 选择会话（不会默认全选）", padding=10)
+        pick = ttk.LabelFrame(self.select_local, text="2. 选择会话（点击选中，再次点击取消；切换筛选保留选择）", padding=10)
         pick.pack(fill="both", expand=True, pady=8)
         bar = ttk.Frame(pick)
         bar.pack(fill="x")
@@ -162,7 +194,7 @@ class App:
             ttk.Radiobutton(bar, text=label, value=value, variable=self.kind).pack(side="left", padx=3)
         lf = ttk.Frame(pick)
         lf.pack(fill="both", expand=True, pady=6)
-        self.listbox = tk.Listbox(lf, selectmode="extended", exportselection=False, height=9)
+        self.listbox = tk.Listbox(lf, selectmode="multiple", exportselection=False, height=5, selectbackground="#216669")
         self.listbox.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.listbox.yview)
         sb.pack(side="right", fill="y")
@@ -200,7 +232,8 @@ class App:
 
     def build_options(self):
         f = ttk.Frame(self.body)
-        ttk.Label(f, text="选择要包含在导出结果中的内容。默认包含文本、引用和已有语音转写。", wraplength=820, justify="left").pack(anchor="w")
+        ttk.Label(f, text="选择导出内容", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Label(f, text="以下选项只影响本次导出。默认包含文本、引用和已有语音转写。", foreground="#555").pack(anchor="w", pady=(2, 0))
         ttk.Label(f, text="✓ 文本消息（始终包含）").pack(anchor="w", pady=(12, 4))
         ttk.Checkbutton(f, text="引用回复（被引用的原话与回复关系，仅在有可靠依据时保留）", variable=self.opt_quotes).pack(anchor="w", pady=2)
         ttk.Checkbutton(f, text="已有的语音转写（来自导出数据；标记为语音转写，不与普通文字混同）", variable=self.opt_voice).pack(anchor="w", pady=2)
@@ -213,6 +246,7 @@ class App:
 
     def build_run(self):
         f = ttk.Frame(self.body)
+        ttk.Label(f, text="本次导出范围", font=("TkDefaultFont", 12, "bold")).pack(anchor="w", pady=(0, 4))
         self.run_summary = tk.Text(f, height=6, wrap="word")
         self.run_summary.pack(fill="x")
         ttk.Label(f, textvariable=self.stage_text, font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(12, 4))
@@ -232,18 +266,21 @@ class App:
 
     def build_result(self):
         f = ttk.Frame(self.body)
-        self.result_text = tk.Text(f, height=13, wrap="word")
-        self.result_text.pack(fill="x")
-        ttk.Label(f, text="预览（前 20 条，仅用于核对，不会改变导出内容）").pack(anchor="w", pady=(10, 2))
-        self.preview_text = tk.Text(f, height=9, wrap="word")
+        ttk.Label(f, text="核对文件与消息", font=("TkDefaultFont", 12, "bold")).pack(anchor="w", pady=(0, 4))
+        self.result_text = ScrolledText(f, height=10, wrap="char")
+        self.result_text.pack(fill="both", expand=True)
+        ttk.Label(f, text="消息预览  ·  前 20 条，仅供核对").pack(anchor="w", pady=(6, 2))
+        self.preview_text = ScrolledText(f, height=4, wrap="char")
         self.preview_text.pack(fill="both", expand=True)
         btns = ttk.Frame(f)
         btns.pack(anchor="w", pady=8)
         self.btn_save = ttk.Button(btns, text="保存到文件夹…", command=self.save_result)
         self.btn_save.pack(side="left")
+        self.btn_cancel_save = ttk.Button(btns, text='取消保存', command=self.cancel_job)
+        self.btn_cancel_save.pack(side='left')
         self.btn_discard = ttk.Button(btns, text="放弃结果", command=self.discard_with_confirm)
         self.btn_discard.pack(side="left", padx=6)
-        ttk.Label(f, text=IMPORT_NOTE, wraplength=820, justify="left", foreground="#555").pack(anchor="w")
+        ttk.Label(f, text=IMPORT_NOTE, wraplength=690, justify="left", foreground="#555").pack(anchor="w")
         return f
 
     # ---- navigation and gating --------------------------------------
@@ -255,28 +292,35 @@ class App:
         self.pages[index].pack(fill="both", expand=True)
         for i, label in enumerate(self.step_labels):
             mark = "▶" if i == index else ("✓" if i < index else "")
-            label.configure(text=f"{mark} {i + 1}. {STEP_NAMES[i]}".strip())
+            label.configure(text=f"{mark} {i + 1}. {STEP_NAMES[i]}".strip(), foreground="#185c61" if i == index else "#58656a")
         self.enter_step(index)
         self.refresh_controls()
 
     def enter_step(self, index):
-        if index == 2:
+        if index in (HOME, SELECT, OPTIONS):
+            # Revisiting scope/settings starts a new run; old output is kept until confirmed replacement.
+            self.result_current = False
+            self.last_job = None
+            self.can_retry = False
+            self.stage_text.set("核对范围后，点击「开始导出」。")
+            self.progress_text.set("")
+        if index == SELECT:
             self.update_select_view()
             if self.route.get() == "local":
                 self.redraw()
                 if self.connected and self.account.get() and self.targets_account != self.account.get() and not self.busy:
                     self.load_targets()
-        elif index == 3:
+        elif index == OPTIONS:
             self.transcribe_check.state(["disabled"] if self.route.get() == "file" else ["!disabled"])
-        elif index == 4:
+        elif index == RUN:
             set_text(self.run_summary, self.run_summary_lines())
-        elif index == 5:
+        elif index == RESULT:
             self.render_result()
 
     def can_advance(self, step):
-        if step == 1:
+        if step == HOME:
             return self.consent.get(), "请先勾选「确认授权」。"
-        if step == 2:
+        if step == SELECT:
             if self.route.get() == "file":
                 return bool(self.files), "请先选择至少一个导出文件。"
             if not (self.connected and self.account.get()):
@@ -286,14 +330,18 @@ class App:
             if self.date_error.get():
                 return False, self.date_error.get()
             return True, ""
-        if step == 4:
-            return self.result is not None, "请先完成导出。"
-        if step in (0, 3):
+        if step == RUN:
+            return self.result_current and (self.result is not None or self.saved_to is not None), "请先完成本次导出。"
+        if step == OPTIONS:
             return True, ""
         return False, ""
 
     def refresh_controls(self):
         busy = self.busy
+        self.source_status.set("连接状态：" + self.connect_status.get() if self.route.get() == "local" else f"文件状态：已选 {len(self.files)} 个文件，在「会话选择」页管理。")
+        self.btn_next.configure(text={HOME: "导出至拾礼", SELECT: "设置导出内容", OPTIONS: "核对并继续", RUN: "查看结果", RESULT: "已到最后一步"}[self.step])
+        self.archive_start.state(['disabled'] if busy else ['!disabled'])
+        self.archive_cancel.state(['!disabled'] if busy and self.job_label == ARCHIVE_JOB else ['disabled'])
         can, reason = self.can_advance(self.step)
         self.btn_back.state(["disabled"] if busy or self.step == 0 else ["!disabled"])
         self.btn_next.state(["disabled"] if busy or not can or self.step >= len(STEP_NAMES) - 1 else ["!disabled"])
@@ -306,6 +354,7 @@ class App:
         self.btn_retry.state(["!disabled"] if (not busy and self.can_retry and self.last_job) else ["disabled"])
         has_result = self.result is not None
         self.btn_save.state(["!disabled"] if (not busy and has_result) else ["disabled"])
+        self.btn_cancel_save.state(['!disabled'] if busy and self.job_label == '保存' else ['disabled'])
         self.btn_discard.state(["!disabled"] if (not busy and has_result) else ["disabled"])
 
     def go_next(self):
@@ -333,7 +382,7 @@ class App:
         if self.busy:
             return
         if not self.consent.get():
-            messagebox.showwarning("需要授权确认", "请先在「确认授权」步骤勾选确认，再连接本地服务。")
+            messagebox.showwarning("需要授权确认", "请先在首页勾选确认授权，再连接本地服务。")
             return
         try:
             api = LocalAPI(int(self.port.get()))
@@ -351,7 +400,7 @@ class App:
         if accounts:
             self.connect_status.set(f"已连接：{len(accounts)} 个账户。请选择要导出的账户。")
             self.account.set(accounts[0])
-            if self.step == 2:
+            if self.step == SELECT:
                 self.load_targets()
         else:
             self.account.set("")
@@ -458,7 +507,7 @@ class App:
 
     def preflight(self):
         if not self.consent.get():
-            return False, "请先在「确认授权」步骤勾选确认。"
+            return False, "请先在首页勾选确认授权。"
         if self.route.get() == "file":
             return (True, "") if self.files else (False, "请先选择导出文件。")
         if not (self.connected and self.api and self.account.get()):
@@ -497,7 +546,7 @@ class App:
                 raise ExportError("所选会话已不在可见列表中，请刷新列表后重新选择。")
             with tempfile.TemporaryDirectory() as tmp:
                 path = api.export_zip(account, ids, Path(tmp) / "messages.zip", start, end, transcribe, progress, cancel=cancel)
-                return convert([path], pending, progress, cancel, options)
+                return convert([path], pending, progress, cancel, options, source='wda')
 
         return work_local
 
@@ -514,27 +563,45 @@ class App:
         if self.result is not None:
             self.discard_result()
         try:
-            job = self.build_export_job()
+            convert_job = self.build_export_job()
+            def job(progress, cancel):
+                directory, manifest = convert_job(progress, cancel)
+                preview = model.format_preview(model.read_preview(directory/'messages.jsonl'))
+                return directory, manifest, preview
         except (ValueError, ExportError) as exc:
             messagebox.showerror("无法开始导出", str(exc))
             return
         self.run_job("导出", job, on_success=self.after_export, export=True)
 
     def retry_export(self):
-        if self.busy or not self.last_job:
+        if self.busy or not self.can_retry or not self.last_job or not self.preflight()[0]:
             return
         label, fn, on_success = self.last_job
         self.run_job(label, fn, on_success=on_success, export=True)
 
+    @staticmethod
+    def clear_tree(path):
+        if not path.exists(): return
+        trash = path.with_name('.discard-' + uuid.uuid4().hex)
+        path.rename(trash)
+        threading.Thread(target=shutil.rmtree, args=(trash,), kwargs={'ignore_errors':True}, daemon=False).start()
+
     def after_export(self, value):
-        self.result = value
+        self.result = value[:2]
+        self.preview_lines = value[2] if len(value) > 2 else None
         self.saved_to = None
-        self.show_step(5)
+        self.result_current = True
+        self.saved_manifest = None
+        self.stage_text.set("已完成，可查看本次导出结果。")
+        self.show_step(RESULT)
 
     def cancel_job(self):
         if self.busy and self.cancel_event is not None:
             self.cancel_event.set()
             self.stage_text.set("正在取消…")
+            if self.job_label == ARCHIVE_JOB:
+                self.archive_status.set('正在取消，等待事务结束…')
+                self.archive_cancel.state(['disabled'])
             self.btn_cancel.state(["disabled"])
 
     def run_job(self, label, fn, on_success=None, export=False):
@@ -546,6 +613,7 @@ class App:
         self.job_is_export = export
         self.can_retry = False
         if export:
+            self.result_current = False
             self.last_job = (label, fn, on_success)
         self.cancel_event = threading.Event()
         cancel = self.cancel_event
@@ -578,6 +646,11 @@ class App:
         self.refresh_controls()
 
     def on_progress(self, event):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return
+        if self.job_label == ARCHIVE_JOB:
+            self.archive_status.set(f"已处理 {event.get('processed', 0):,} 条，尚未发布。")
+            return
         stage = model.STAGE_TEXT.get(event.get("stage"), event.get("stage", ""))
         self.stage_text.set(f"{self.job_label}：{stage}")
         processed = event.get("processed") or 0
@@ -594,6 +667,8 @@ class App:
             self.pbar.start(12)
 
     def on_cancelled(self, message):
+        if self.job_label == ARCHIVE_JOB:
+            self.archive_status.set(message); return
         self.stage_text.set(f"{self.job_label}已取消")
         self.progress_text.set(message)
         if self.job_is_export:
@@ -601,6 +676,8 @@ class App:
         self.refresh_controls()
 
     def on_error(self, message):
+        if self.job_label == ARCHIVE_JOB:
+            self.archive_status.set(f'未完成：{message}'); return
         if self.job_label == "连接":
             self.connected = False
             self.connect_status.set(f"连接失败：{message}")
@@ -615,7 +692,7 @@ class App:
         self.refresh_controls()
 
     def poll(self):
-        while True:
+        for _ in range(64):  # Yield to Tk even if a fast batch has queued many events.
             try:
                 kind, payload = self.events.get_nowait()
             except queue.Empty:
@@ -635,30 +712,38 @@ class App:
                     self.on_error(payload)
             except Exception as exc:  # keep the event loop alive
                 messagebox.showerror("界面错误", str(exc))
-        self.root.after(100, self.poll)
+        self.poll_id = self.root.after(100, self.poll)
+
+    def stop_poll(self, event):
+        if event.widget is self.root:
+            self.root.after_cancel(self.poll_id)
 
     # ---- result -----------------------------------------------------
 
     def render_result(self):
         if self.result is None:
-            set_text(self.result_text, [f"已保存到：{self.saved_to}"] if self.saved_to else ["暂无导出结果。请返回第 5 步开始导出。"])
+            lines = ["暂无导出结果。请返回「导出进度」开始导出。"]
+            if self.saved_to:
+                lines = [f"已保存到：{self.saved_to}", "已按清单核对输出文件的 SHA-256。", *model.private_file_lines(self.saved_manifest or {}, self.saved_to)]
+            set_text(self.result_text, lines)
             set_text(self.preview_text, [])
             return
         final, manifest = self.result
         lines = ["导出完成。结果暂存在本机，点击「保存到文件夹」后才会写入所选位置。", f"暂存位置：{final}", ""]
+        lines += model.private_file_lines(manifest, final) or ["没有生成可上传的单聊文件。"]
+        lines += ["保存时会按 manifest.json 核对文件的 SHA-256；此校验不代表消息身份或内容已获证实。", ""]
         lines += model.result_lines(manifest) + model.options_lines(manifest)
         lines += ["", "校验与缺失项："] + (model.missing_lines(manifest) or ["未发现缺失项。"])
-        lines += ["", "拾礼兼容文件："] + (model.private_file_lines(manifest) or ["没有生成拾礼兼容文件。"])
         set_text(self.result_text, lines)
         try:
-            preview = model.format_preview(model.read_preview(final / "messages.jsonl", 20))
+            preview = self.preview_lines if self.preview_lines is not None else model.format_preview(model.read_preview(final/'messages.jsonl'))
         except OSError:
             preview = ["无法读取预览。"]
         set_text(self.preview_text, preview or ["没有可预览的消息。"])
 
     def discard_result(self):
         if self.result is not None:
-            shutil.rmtree(self.result[0], ignore_errors=True)
+            self.clear_tree(self.result[0])
         self.result = None
 
     def discard_with_confirm(self):
@@ -673,23 +758,22 @@ class App:
     def save_result(self):
         if self.busy or self.result is None:
             return
-        final, _ = self.result
+        final, manifest = self.result
         documents = Path.home() / "Documents"
         initial = str(documents if documents.exists() else Path.home())
         chosen = filedialog.askdirectory(title="选择保存位置", initialdir=initial, mustexist=True)
         if not chosen:
             return
-        dest = Path(chosen) / final.name
-        try:
-            shutil.copytree(final, dest)
-        except FileExistsError:
-            messagebox.showerror("保存失败", "所选位置已有同名导出文件夹，未覆盖任何文件。")
-            return
-        except OSError as exc:
-            shutil.rmtree(dest, ignore_errors=True)
-            messagebox.showerror("保存失败", f"无法写入所选位置：{exc.strerror or type(exc).__name__}。暂存结果仍保留，可重试。")
-            return
-        shutil.rmtree(final, ignore_errors=True)
+        if self._pending and Path(chosen).resolve().is_relative_to(self._pending.resolve()):
+            messagebox.showerror('保存失败', '不能保存到稍后会清理的暂存目录。'); return
+        def save(progress, cancel):
+            dest = save_batch(final, chosen, cancel, manifest=manifest)
+            shutil.rmtree(final, ignore_errors=True)
+            return dest
+        self.run_job('保存', save, on_success=self.after_save)
+
+    def after_save(self, dest):
+        self.saved_manifest = self.result[1]
         self.result = None
         self.saved_to = dest
         self.render_result()
@@ -704,7 +788,7 @@ class App:
             return
         self.discard_result()
         if self._pending is not None:
-            shutil.rmtree(self._pending, ignore_errors=True)
+            self.clear_tree(self._pending)
         self.root.destroy()
 
 

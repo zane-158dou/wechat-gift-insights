@@ -9,6 +9,7 @@ const checkText = value => { if(typeof value==='string' && value.length>IMPORT_L
 // A frame tracks grammar and location, not the subtree.
 const invalid = () => { throw new Error('JSON 格式错误或文件不完整。'); };
 const fields = new Set('role type typeName subType content text message senderWxid sender_id senderId sender from senderName alias isSelf isChatRoom talker talkerName session created_at datetime timestamp createTime time source_row id localId serverId sortSeq seq replyToServerId quotedContent platformMessageId replyToMessageId accountName groupNickname localType senderUsername senderDisplayName isSend parsedContent voice_transcript'.split(' '));
+for (const field of ['is_self','origin_row','origin_file','origin_sha256']) fields.add(field);
 const quotedIdFields = ['replyToServerId','quotedServerId','replyServerId'];
 const extraFields = new Set(['kind','replyText','quotedContent','transcription',...quotedIdFields]);
 const referenceFields = new Set(['content','serverId']);
@@ -49,6 +50,20 @@ function documentReader(meta, onRow, collectData) {
     else root = true;
 
     const container = kind === '{' || kind === '[';
+    if (['root','wrapper','header'].includes(f?.loc)) {
+      if (['hasMore','has_more','isTruncated','truncated'].includes(f.key) && ![false,0,'false','0'].includes(value))
+        throw new Error('文件标记为截断或仍有更多消息，请导出完整聊天。');
+      if (['messageCount','message_count','totalCount','total'].includes(f.key)) {
+        if (!Number.isSafeInteger(value) || value < 0 || (meta.declaredCount !== undefined && meta.declaredCount !== value))
+          throw new Error('消息数量声明无效或互相矛盾。');
+        meta.declaredCount = value;
+      }
+    }
+    if (['root','wrapper','header','row'].includes(f?.loc) &&
+        ((['isGroup','is_group','isChatRoom'].includes(f.key) && [true,1,'true','1'].includes(value)) ||
+         (f.key === 'conversation_type' && ['group','群聊'].includes(value)))) groupError();
+    if (idFields.has(f?.key) && ['member','row','extra','refer','header'].includes(f?.loc) &&
+        typeof value === 'number' && !/^-?\d+$/.test(raw)) throw new Error('ID 必须是精确整数或字符串。');
     if (!container && kind !== 'string' && kind !== 'scalar') invalid();
     let loc = '';
     if (!f && kind === '{') loc = 'root';
@@ -168,7 +183,9 @@ function messageText(m, {replyKind, literalText = false} = {}) {
   const extra = nativeReply ? m.extra || {} : {};
   const refer = enhancedReply ? m.contents?.refer || {} : {};
   const replyToServerId = first(m,['replyToServerId']) || first(extra,quotedIdFields) || first(refer,['serverId']);
-  const quotedContent = first(m,['quotedContent']) || first(extra,['quotedContent']) ||
+  const explicitQuote = literalText && typeof m.quotedContent === 'string' ? m.quotedContent : first(m,['quotedContent']);
+  if (literalText && explicitQuote.length > 600) throw new Error('标准聊天引用超过 600 个 UTF-16 单元；请重新导出，不会截短引用。');
+  const quotedContent = explicitQuote || first(extra,['quotedContent']) ||
     first(refer,['content']) || (marker ? raw.slice(marker.index+marker[0].length).trim() : '');
   const separateBody = typeof extra.replyText === 'string' ? extra.replyText :
     marker ? raw.slice(0,marker.index) : enhancedReply ? raw : undefined;
@@ -209,9 +226,6 @@ function knownSender(value) {
 }
 
 function normalizeWetrace(rows, meta, omitted) {
-  if ('messageCount' in meta && meta.messageCount !== rows.length) {
-    throw new Error('WeTrace 导出消息数量与清单不一致，请重新导出完整 JSON。');
-  }
   const nameAccounts = new Map();
   let session = '', peerName = first(meta,['displayName','talkerName']), kept = 0;
   for (const [i,m] of rows.entries()) {
@@ -224,12 +238,11 @@ function normalizeWetrace(rows, meta, omitted) {
     if (isSystem(m)) {markOmitted(omitted,'system');continue;}
     const {text,textualType,...reply} = wetraceText(m);
     checkText(text);
-    if (!textualType || mediaPlaceholder(text)) {markOmitted(omitted,'non_text');continue;}
-    if (typeof text !== 'string' || !text.trim()) {markOmitted(omitted,'empty');continue;}
+    const omission = !textualType || mediaPlaceholder(text) ? 'non_text' : typeof text !== 'string' || !text.trim() ? 'empty' : '';
     // senderId is local to one database shard. Prefer an account or a known nickname.
     const account = knownSender(first(m,['senderWxid','sender']));
     const label = knownSender(first(m,['senderName','alias']));
-    if (!account && !label) {markOmitted(omitted,'unknown_sender');continue;}
+    if (!account && !label) {markOmitted(omitted,omission || 'unknown_sender');continue;}
     if (account && label) {
       const known = nameAccounts.get(label);
       nameAccounts.set(label, known === undefined || known === account ? account : null);
@@ -238,7 +251,7 @@ function normalizeWetrace(rows, meta, omitted) {
     const dates = /^\d{10}(?:\d{3})?$/.test(epoch) ? ['createTime'] : ['created_at','time','datetime','timestamp'];
     const date = dateOf(m,dates,true);
     const serverId = first(m,['serverId']), sortSeq = first(m,['sortSeq','seq']), localId = first(m,['localId','id']);
-    rows[kept++] = {id:i+1,text,date,account,label,self:m.isSelf,...reply,
+    rows[kept++] = {id:i+1,text,date,account,label,self:m.isSelf,omission,...reply,
       ...(serverId && {serverId}),...(sortSeq && {sortSeq}),...(localId && {localId})};
   }
   rows.length = kept;
@@ -247,7 +260,7 @@ function normalizeWetrace(rows, meta, omitted) {
   kept = 0;
   for (const row of rows) {
     const account = row.account || nameAccounts.get(row.label);
-    if (account === null) {markOmitted(omitted,'ambiguous_sender');continue;} // A shared nickname cannot identify this row.
+    if (account === null) {markOmitted(omitted,row.omission || 'ambiguous_sender');continue;} // Never infer a shared nickname's owner.
     const key = account ? 'account:' + account : 'name:' + row.label;
     if (!speakers.has(key)) speakers.set(key,{account,names:new Set(),self:false,other:false});
     if (speakers.size > 2) throw new Error('检测到超过两名发送者，请导入双人聊天。');
@@ -255,6 +268,8 @@ function normalizeWetrace(rows, meta, omitted) {
     speaker.names.add(row.label);
     speaker.self ||= row.self === true;
     speaker.other ||= row.self === false;
+    if(row.omission){markOmitted(omitted,row.omission);continue;}
+    delete row.omission;
     row.speaker = speaker;
     rows[kept++] = row;
   }
@@ -266,10 +281,16 @@ function normalizeWetrace(rows, meta, omitted) {
   const peerAccount = first(meta,['username','talker']) || session;
   const owner = ownerAccount && participants.find(s => s.account === ownerAccount);
   const peerNames = peerName ? participants.filter(s => s.names.has(peerName)) : [];
-  const peer = (peerAccount && participants.find(s => s.account === peerAccount)) ||
-    (peerNames.length === 1 && peerNames[0] !== owner ? peerNames[0] : undefined);
+  const peerById = peerAccount && participants.find(s => s.account === peerAccount);
+  // A display name cannot override a stable account or a positive direction flag.
+  const peer = peerById || (peerNames.length === 1 && peerNames[0] !== owner && !peerNames[0].self && (!peerAccount || !peerNames[0].account) ? peerNames[0] : undefined);
   if (owner && owner === peer) throw new Error('WeTrace 的本人账号与联系人账号相同，请选择双人单聊。');
   const flagged = participants.filter(s => s.self);
+  if(ownerAccount && participants.every(s=>s.account) && participants.length===2 && !owner) throw new Error('本人账号与发送者清单冲突。');
+  if (participants.some(s=>s.self && s.other) || flagged.length>1 || peer?.self ||
+      (owner && flagged.length && flagged[0]!==owner) || (ownerAccount && flagged[0]?.account && flagged[0].account!==ownerAccount)) {
+    throw new Error('发送者账号与方向标记冲突。');
+  }
   const flaggedSelf = flagged.length === 1 && !flagged[0].other ? flagged[0] : undefined;
   const selfSpeaker = owner || (peer ? participants.find(s => s !== peer) : flaggedSelf);
   const orderOnly = !selfSpeaker && !peer;
@@ -291,11 +312,15 @@ function normalizeGeneric(rows, meta, sourceRows, omitted) {
     const id = sourceRows ? m.source_row : i+1;
     if (m.isChatRoom === true || groupSession(first(m,['talker','session']))) groupError();
     if (isSystem(m)) {markOmitted(omitted,'system');continue;}
+    if ('is_self' in m) {
+      if(typeof m.is_self!=='boolean' || ('isSelf' in m && m.isSelf!==m.is_self)) throw new Error(`第 ${id} 条消息的方向标记冲突。`);
+      m.isSelf=m.is_self;
+    }
     const {text,textualType,...reply} = messageText(m,{literalText:sourceRows});
     checkText(text);
     if (text == null || (typeof text === 'string' && !text.trim())) {markOmitted(omitted,'empty');continue;}
     if (typeof text !== 'string') throw new Error(`第 ${id} 条消息的正文需要是字符串。`);
-    const sender = first(m, ['senderWxid','sender_id','senderId','sender','from','senderName']);
+    const sender = first(m, ['senderWxid','sender_id','senderId','sender','from']) || (!m.role ? first(m,['senderName']) : '');
     if (sender) ids.add(sender);
     if (ids.size > 2) throw new Error('检测到超过两名发送者，请导入双人聊天。');
     if (typeof m.isSelf === 'boolean') flags.add(m.isSelf);
@@ -304,6 +329,9 @@ function normalizeGeneric(rows, meta, sourceRows, omitted) {
     const eligible = textualType && !mediaPlaceholder(text);
     const serverId = first(m,['serverId']), sortSeq = first(m,['sortSeq']), localId = first(m,['localId']);
     rows[kept++] = {id,text,date:dateOf(m),eligible,sender,role:m.role,self:m.isSelf,label:first(m,['alias','senderName','sender','from']),
+      ...(sourceRows && typeof m.origin_file==='string' && {origin_file:m.origin_file}),
+      ...(sourceRows && (typeof m.origin_row==='string' || Number.isSafeInteger(m.origin_row)) && {origin_row:m.origin_row}),
+      ...(sourceRows && typeof m.origin_sha256==='string' && /^[\da-f]{64}$/iu.test(m.origin_sha256) && {origin_sha256:m.origin_sha256}),
       ...reply,...(serverId && {serverId}),...(sortSeq && {sortSeq}),...(localId && {localId}),...(m.voice_transcript === true && {voice_transcript:true})};
   }
   rows.length = kept;
@@ -311,6 +339,7 @@ function normalizeGeneric(rows, meta, sourceRows, omitted) {
   if (roles && roles !== rows.length) throw new Error('部分消息缺少角色，请统一补齐 user / assistant。');
 
   const ordered = [...ids], mapped = new Map();
+  const positive=rows.find(r=>r.sender && r.self===true)?.sender;
   for (let i = 0; i < rows.length; i++) {
     const {id,text,date,eligible,sender,role,self,label:initialLabel,...messageMeta} = rows[i];
     let label = initialLabel, side;
@@ -320,16 +349,19 @@ function normalizeGeneric(rows, meta, sourceRows, omitted) {
       label = side ? meta.displayName || label || '联系人' : '本人';
     } else if (flags.size === 2 && typeof self === 'boolean') {
       side = Number(!self); if (!side) label = '本人';
-    } else if (sender && ids.size === 2) { side = ordered.indexOf(sender); label ||= sender; }
+    } else if (sender && positive) {side=Number(sender!==positive);label ||= sender;}
+    else if (sender && ids.size === 2) { side = ordered.indexOf(sender); label ||= sender; }
     else throw new Error(`无法可靠区分第 ${id} 条消息的发送方。`);
     if ((sender && ((mapped.has(sender) && mapped.get(sender) !== side) ||
         [...mapped].some(([other,s]) => other !== sender && s === side))) ||
-        (flags.size === 2 && typeof self === 'boolean' && Number(!self) !== side)) {
+        ((roles || flags.size === 2 || self === true) && typeof self === 'boolean' && Number(!self) !== side) ||
+        (roles && ids.has(meta.username) && sender && Number(sender === meta.username) !== side)) {
       throw new Error(`第 ${id} 条消息的发送者标记冲突。`);
     }
     if (sender) mapped.set(sender, side);
     rows[i] = {id,side,text,date,eligible,label,...messageMeta};
   }
+  return !roles && !ids.has(meta.username) && !positive && flags.size!==2;
 }
 
 function standardChat(rows, total, sourceRows) {
@@ -404,10 +436,15 @@ function adaptChatlab(rows, meta, omitted) {
 function adaptWeflow(rows, meta) {
   if(meta.hasMore === true) throw new Error('该 WeFlow 文件只是分页结果，仍有更多消息。请导出完整聊天文件。');
   if(meta.talker && groupSession(meta.talker)) groupError();
+  const directionAccounts=new Map();
   for(const m of rows) {
-    if(!('localType' in m) || !('senderUsername' in m)) throw new Error('WeFlow 消息结构不一致，请导出完整 JSON 或 ChatLab 格式。');
+    if (isSystem(m) || String(m.localType)==='10000') {m.type=10000;continue;}
+    if(!('localType' in m) || !knownSender(first(m,['senderUsername']))) throw new Error('WeFlow 消息结构不一致，请导出完整 JSON 或 ChatLab 格式。');
     if(![0,1,false,true,'0','1'].includes(m.isSend)) throw new Error('WeFlow 消息缺少有效 isSend 方向。');
     m.senderWxid=String(m.senderUsername);m.isSelf=[1,true,'1'].includes(m.isSend);
+    if(directionAccounts.has(m.isSelf) && directionAccounts.get(m.isSelf)!==m.senderWxid) throw new Error('WeFlow 多个账号标记为同一方向。');
+    directionAccounts.set(m.isSelf,m.senderWxid);
+    if(!m.isSelf && !meta.talker && !meta.username) meta.talker=m.senderWxid;
     m.senderName=first(m,['senderDisplayName','senderName']) || (m.isSelf?'本人':meta.displayName || m.senderWxid);
     m.type=m.localType;
     if(String(m.localType)==='244813135921') {
@@ -460,6 +497,9 @@ async function importJson(file, options) {
   if (source === 'data') await readChatRows(file,meta,rows,{collectData:true,encoding,signal:options.signal});
   abort(options.signal);
   const total = rows.length,omitted=omissionCounts();
+  if (meta.declaredCount !== undefined && meta.declaredCount !== total) throw new Error('消息数量与清单不一致，请重新导出完整文件。');
+  if ('messageCount' in meta && meta.messageCount !== total) throw new Error('导出消息数量与清单不一致，请重新导出完整 JSON。');
+  if (rows.some(m=>m.isChatRoom===true || groupSession(first(m,['talker','session'])))) groupError();
   if(meta.hasMore === true || meta.sync?.hasMore === true) throw new Error('文件标记仍有更多消息，请导出完整单聊后再分析。');
   if(meta.chatlab) {
     const identity=adaptChatlab(rows,meta,omitted),out=standardChat(rows,total,true);
@@ -478,8 +518,8 @@ async function importJson(file, options) {
   if(source === 'blob_data' && rows.some(m=>'source_row' in m) && !sourceRows) throw new Error('标准 JSON 的 source_row 必须为严格递增的正整数，不能重复或混用。');
   const sessions=new Set(rows.map(m=>first(m,['talker','session'])).filter(Boolean));
   if(sessions.size>1) throw new Error('检测到多个会话，请分别导出每个单聊。');
-  normalizeGeneric(rows,meta,sourceRows,omitted);
-  return {...standardChat(rows,total,true),total,omittedByReason:omitted,source:source==='blob_data'?'memobase':'json',encoding,chunkHashes};
+  const orderOnly=normalizeGeneric(rows,meta,sourceRows,omitted);
+  return {...standardChat(rows,total,true),total,omittedByReason:omitted,orderOnly,source:source==='blob_data'?'memobase':'json',encoding,chunkHashes};
 }
 
 async function hashBytes(bytes) {
@@ -519,7 +559,10 @@ async function importLegacy(file,format,options) {
   if(format==='txt' && records.some(r=>(r.folded_headers || []).some(name=>knownNames.has(name) || senders.length<2))) {
     throw new Error('TXT 中有未带时间的发送者行，可能被并入上一人的消息。请给这些行补上时间（未知可写 []），或改用 JSON / CSV 后再导入。');
   }
-  for(const r of records) if(r.text && r.sender && r.own!==null) known.set(r.sender,r.own);
+  for(const r of records) if(r.text && r.sender && r.own!==null) {
+    if(known.has(r.sender) && known.get(r.sender)!==r.own) throw new Error('同一发送者的方向标记冲突。');
+    known.set(r.sender,r.own);
+  }
   if(new Set(known.values()).size<known.size) throw new Error('两位发送者被标记为同一方向，请核对导出文件。');
   const markedOther=senders.find(name=>known.get(name)===false);
   const firstName=senders.find(name=>known.get(name)===true) || inspection.suggested_self_name || (markedOther && senders.find(name=>name!==markedOther)) || senders[0];

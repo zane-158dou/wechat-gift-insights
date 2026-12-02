@@ -112,24 +112,32 @@ def missing_lines(manifest):
     return [f"{n:,} {text}" for n, text in rows if n]
 
 
-def private_file_lines(manifest):
+def private_file_lines(manifest, directory=None):
     lines = []
     for item in manifest.get("shili_private_chat_files", []):
         name = item.get("conversation_name") or item.get("conversation_key", "")
         if item.get("status") == "ready":
             parties = item.get("parties") or {}
-            lines.append(f"已生成：{name}（{item.get('rows', 0):,} 条；本人 {parties.get('user') or '—'} / 对方 {parties.get('assistant') or '—'}）")
+            path = item.get('file', '—')
+            if directory is not None:
+                path = (Path(directory) / path).as_posix()
+            lines.append(f"已生成：{name}（{item.get('rows', 0):,} 条；本人 {parties.get('user') or '—'} / 对方 {parties.get('assistant') or '—'}）\n上传文件：{path}")
         else:
-            lines.append(f"未生成拾礼兼容文件：{name}（{REASON_TEXT.get(item.get('reason'), item.get('reason') or '未知原因')}）")
+            lines.append(f"未生成拾礼兼容文件：{name}（{item.get('hint') or REASON_TEXT.get(item.get('reason'), item.get('reason') or '未知原因')}）")
     return lines
 
 
 def read_preview(messages_jsonl, limit=20):
     """Stream the first messages from messages.jsonl for on-screen checking only."""
     rows = []
-    with Path(messages_jsonl).open("r", encoding="utf-8") as f:
-        for line in f:
-            if len(rows) >= limit:
+    remaining = 256 * 1024  # Display budget only; the underlying output is never shortened.
+    with Path(messages_jsonl).open('rb') as f:
+        while remaining and len(rows) < limit:
+            line = f.readline(remaining + 1)
+            if len(line) > remaining:
+                rows.append(dict(time='', who='预览', name='', type='提示', text='达到预览字节上限，完整内容保留在导出文件。')); break
+            remaining -= len(line)
+            if not line:
                 break
             if not line.strip():
                 continue
@@ -143,7 +151,7 @@ def read_preview(messages_jsonl, limit=20):
                 "who": who,
                 "name": r.get("sender") or r.get("sender_id") or "",
                 "type": r.get("type") or "",
-                "text": text,
+                'text': text[:2000] + ('…（仅显示前 2,000 字）' if len(text) > 2000 else ''),
             })
     return rows
 

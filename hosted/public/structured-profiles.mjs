@@ -63,11 +63,13 @@ export function profileInput(data) {
     if (!row || !Number.isSafeInteger(row.id) || row.id<1 || ids.has(row.id) || !isSide(row.side) ||
         !string(row.text,MAX_CHARS) || !string(row.date ?? '',128,true) ||
         (row.session!==undefined && (!Number.isSafeInteger(row.session) || row.session<1)) ||
+        (row.voice_transcript!==undefined && typeof row.voice_transcript!=='boolean') ||
         (row.reply_to!==undefined && (!Number.isSafeInteger(row.reply_to) || row.reply_to<1 || row.reply_to===row.id)) ||
         (row.quote_preview!==undefined && !string(row.quote_preview,500,true)))
       throw new TypeError('画像片段中的消息、身份或来源编号无效。');
     ids.add(row.id);
     return {id:row.id,side:row.side,text:row.text,date:row.date ?? '',...(row.session && {session:row.session}),
+      ...(row.voice_transcript===true && {voice_transcript:true}),
       ...(row.reply_to && {reply_to:row.reply_to}),...(row.quote_preview && {quote_preview:row.quote_preview})};
   });
   const focus=data.focus ?? '';
@@ -102,6 +104,7 @@ function evidenceRefs(value, ledger, maximum, allowWholeRows) {
     if (seen.has(key)) continue;
     const position=row.text.indexOf(item.quote),target=ledger.get(row.reply_to);
     seen.add(key);out.push({id:row.id,quote:item.quote,side:row.side,date:row.date,session:row.session ?? null,
+      ...(row.voice_transcript===true && {voice_transcript:true}),
       source_excerpt:row.text.slice(Math.max(0,position-120),Math.min(row.text.length,position+item.quote.length+120)),
       ...(row.reply_to && {reply_to:row.reply_to}),...(row.quote_preview && {quote_preview:row.quote_preview}),
       ...(target && {reply:{id:target.id,side:target.side,date:target.date,text:target.text.slice(0,500)}})});
@@ -265,14 +268,33 @@ function timestamp(value) {
 }
 
 function normalizedRows(parsed) {
+  if (parsed?.omittedByReason?.ambiguous_sender || parsed?.omittedByReason?.unknown_sender)
+    throw new Error('存在无法明确归属的发送者；请核对原始消息后再生成双人画像。');
   if (!parsed || !Array.isArray(parsed.rows) || !Array.isArray(parsed.names) || parsed.names.length!==2) throw new TypeError('请先导入双人聊天。');
   const ids = new Set();
   const rows = parsed.rows.filter(row=>{
     if (!Number.isSafeInteger(row.id) || row.id<1 || ids.has(row.id) || !isSide(row.side) || typeof row.text!=='string') throw new TypeError('聊天消息来源编号或身份无效。');
     ids.add(row.id);return row.eligible===true && Boolean(row.text.trim());
   }).map((row,index)=>({...row,date:truncate(row.date,128),order:index,stamp:timestamp(row.date)}));
-  // Undated records retain their export slots; equal timestamps keep original order.
+  if(parsed.importInfo) {
+    const info=parsed.importInfo, counts=[0,0];
+    for(const row of parsed.rows)counts[row.side]++;
+    if(info.kept!==parsed.rows.length || info.eligible!==rows.length || parsed.eligibleCount!==rows.length ||
+       info.total!==parsed.total || info.omitted!==parsed.omitted || info.total!==parsed.rows.length+info.omitted ||
+       counts.some((count,side)=>count!==parsed.counts?.[side])) throw new Error('画像输入数量与导入清单不一致，请重新导入完整聊天。');
+  }
+  // Keep undated slots. Within a timestamp, use native sequence only when the
+  // whole tie group provides one; mixed pairwise fallbacks are not transitive.
   const dated=rows.filter(row=>Number.isFinite(row.stamp)).sort((a,b)=>a.stamp-b.stamp || a.order-b.order);
+  for(let start=0,end;start<dated.length;start=end) {
+    end=start+1;while(end<dated.length && dated[end].stamp===dated[start].stamp)end++;
+    if(end-start<2)continue;
+    const group=dated.slice(start,end);
+    if(!group.every(row=>typeof row.sortSeq==='string' && /^\d+$/u.test(row.sortSeq)))continue;
+    const decimal=row=>row.sortSeq.replace(/^0+(?=\d)/u,'');
+    group.sort((a,b)=>{const x=decimal(a),y=decimal(b);return x.length-y.length || (x<y?-1:x>y?1:a.order-b.order);});
+    group.forEach((row,i)=>{dated[start+i]=row;});
+  }
   let index=0, session=1, previous;
   for (let i=0;i<rows.length;i++) if (Number.isFinite(rows[i].stamp)) rows[i]=dated[index++];
   for (const [order,row] of rows.entries()) {
@@ -300,7 +322,8 @@ function fragmentsFor(row,maximum=9000) {
   }
   return out;
 }
-const wireRow = ({id,side,text,date,session,reply_to,quote_preview}) => ({id,side,text,date,session,
+const wireRow = ({id,side,text,date,session,reply_to,quote_preview,voice_transcript}) => ({id,side,text,date,session,
+  ...(voice_transcript===true && {voice_transcript:true}),
   ...(reply_to && {reply_to}),...(quote_preview && {quote_preview})});
 function makeBatches(rows,names,memory='') {
   const batches=[];let current=[];
@@ -563,9 +586,18 @@ export async function generateStructuredProfiles(parsed, options={}) {
     const verdicts=new Map(result.verdicts.map(v=>[v.claim_id,v]));
     for(const c of input.claims){const key=auditKey(c),v=verdicts.get(c.claim_id),old=auditMemo.get(key);if(!auditMemo.has(key))auditMemo.set(key,{verdict:v,saved});else if(!old||old.verdict.verdict!==v.verdict)auditMemo.set(key,null);}
   }catch{/* Invalid cached audit: request it again if needed. */}
+  // Origin locators stay local: attach them only to the report, not model payloads.
+  function withOrigin(ref) {
+    const row=source.get(ref.id);
+    if(row?.origin_row===undefined)return ref;
+    return {...ref,origin_row:row.origin_row,...(row.origin_file && {origin_file:row.origin_file}),...(row.origin_sha256 && {origin_sha256:row.origin_sha256})};
+  }
   function snapshot() {
     const processed=coverageOf(completed,source),processedDates=rows.filter(r=>processed.ids.has(r.id)).map(r=>r.date).filter(Boolean).sort();
     const accepted=[...claims.values()].sort((a,b)=>a.side-b.side || (source.get(a.evidence[0].id)?.order??0)-(source.get(b.evidence[0].id)?.order??0) || a.claim_id.localeCompare(b.claim_id));
+    for(let i=0;i<accepted.length;i++) {
+      const c=accepted[i];accepted[i]={...c,evidence:c.evidence.map(withOrigin),counter_evidence:c.counter_evidence.map(withOrigin)};
+    }
     const extractionComplete=processed.complete===rows.length&&processed.chars===totalChars;
     const rawTotal=parsed.total??parsed.metadata?.total??parsed.rows.length+(parsed.omitted??0);
     const complete=runState==='done'&&extractionComplete&&['complete','no_evidence'].includes(synthesisStatus)&&!auditOmitted&&synthesisDone===synthesisGroups&&!(rejected&&!accepted.length);

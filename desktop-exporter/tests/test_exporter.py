@@ -17,11 +17,12 @@ def sample_archive():
         {"serverId":"10002", "senderUsername":"friend", "senderDisplayName":"Bob", "isSent":False,"createTime":1765000060,"renderType":"voice","content":"[voice]","voiceTranscript":"\u6211\u4e5f\u559c\u6b22\u8bfb\u4e66"},
         {"serverId":"10003", "senderUsername":"friend", "isSent":False,"createTime":1765000090,"renderType":"text","content":"=1+1"},
     ]
-    meta = {"schemaVersion":1,"account":"demo","conversation":{"username":"friend","displayName":"Bob","isGroup":False},"messages":rows+[rows[0]]}
+    for row in rows: row['type'] = 34 if row['renderType']=='voice' else 1
+    rows[1]['voiceTranscriptStatus'] = 'success'
+    meta = {'schemaVersion':1,'account':'demo','exportedAt':'2026-01-01','filters':{},'conversation':{'username':'friend','displayName':'Bob','isGroup':False},'messages':rows+[rows[0]]}
     with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
-        z.writestr("0001_Bob/messages.json",json.dumps(meta,ensure_ascii=False))
-        z.writestr("../../untrusted.txt","do not extract")
-        z.writestr("manifest.json", "{}")
+        z.writestr('conversations/0001_Bob/messages.json',json.dumps(meta,ensure_ascii=False))
+        z.writestr('manifest.json',json.dumps({'schemaVersion':1,'account':'demo','exportId':'demo','format':'json','stats':{'messages':4,'conversations':1}}))
     return out.getvalue()
 
 class TestConvert(unittest.TestCase):
@@ -79,6 +80,9 @@ class TestConvert(unittest.TestCase):
             root=Path(t);p=root/"bad.zip"
             with zipfile.ZipFile(p,"w") as z:z.writestr("contacts.json","[]")
             with self.assertRaises(ExportError):convert([p],root/"out")
+            p.write_bytes(sample_archive())
+            with zipfile.ZipFile(p,'a') as z:z.writestr('../../untrusted.txt','reject traversal')
+            with self.assertRaises(ExportError):convert([p],root/'out')
     def test_csv(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);p=root/"input.csv";p.write_text('sender,content,timestamp,is_self\nA,"hi, friend",2026-12-01T10:00:00+08:00,0\n')

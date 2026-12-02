@@ -6,10 +6,8 @@ on:
       - '.github/workflows/desktop-exporter.yml'
       - 'hosted/public/chat-import.mjs'
   push:
-    branches: [main]
-    paths:
-      - 'desktop-exporter/**'
-      - '.github/workflows/desktop-exporter.yml'
+    # A new beta branch must build even when it points at an existing commit.
+    branches: [main, 'ci/stage7-beta-*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,56 +16,90 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15, macos-15-intel]
+        include:
+          - {os: windows-2022, runner_arch: X64, python_arch: x64, arch: x64}
+          - {os: macos-15, runner_arch: ARM64, python_arch: arm64, arch: arm64}
+          - {os: macos-15-intel, runner_arch: X64, python_arch: x64, arch: x86_64}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: desktop-exporter
+        shell: bash
+    env:
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      EXPECTED_RUNNER_ARCH: ${{ matrix.runner_arch }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          architecture: ${{ matrix.python_arch }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          architecture: ${{ matrix.python_arch }}
+      - name: Verify native runner and record provenance
+        run: |
+          test "$RUNNER_ARCH" = "$EXPECTED_RUNNER_ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p release
+          python - <<'PY'
+          import json, os, platform, sys
+          from pathlib import Path
+          fields = ('GITHUB_REPOSITORY','GITHUB_SHA','GITHUB_REF','GITHUB_EVENT_NAME','GITHUB_RUN_ID',
+                    'GITHUB_RUN_ATTEMPT','RUNNER_OS','RUNNER_ARCH','EXPECTED_ARCH','ImageOS','ImageVersion')
+          data = {key: os.getenv(key) for key in fields}
+          data.update(machine=platform.machine(), python=sys.version, pyinstaller='6.12.0')
+          Path('release/build-metadata.json').write_text(json.dumps(data, indent=2), encoding='utf-8')
+          PY
       - name: Python regression tests
-        run: python -m unittest discover -s tests -v
+        timeout-minutes: 5
+        run: |
+          if [[ "$RUNNER_OS" != macOS ]]; then exec python -m unittest discover -s tests -v; fi
+          # Exercise real Tk when available, but fail rather than open an unattended modal.
+          python - <<'PY'
+          import unittest
+          from unittest.mock import patch
+          suite = unittest.defaultTestLoader.discover('tests')
+          with patch('tkinter.commondialog.Dialog.show', side_effect=RuntimeError('Unexpected modal in CI')):
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+          raise SystemExit(0 if result.testsRun and result.wasSuccessful() else 1)
+          PY
       - name: Actual web importer contract
         run: node tests/shili-contract.mjs ../hosted/public/chat-import.mjs
-      - name: Install packager
+      - name: Install pinned packager
         run: python -m pip install pyinstaller==6.12.0
-      - name: Build target-native binary
-        run: python packaging/build.py
-      - name: Windows packaged smoke test
+      - name: Freeze Windows x64
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $out = Join-Path $PWD 'packaged-smoke.json'
-          $p = Start-Process -FilePath 'dist\ShiliWeChatExporter.exe' -ArgumentList @('--self-test', ('"' + $out + '"')) -PassThru -Wait
-          if ($p.ExitCode -ne 0 -or !(Test-Path $out)) { throw 'Packaged smoke test failed' }
-          if ((Get-Content $out | ConvertFrom-Json).status -ne 'pass') { throw 'Packaged smoke test failed' }
-      - name: Windows installer
+        run: python packaging/build.py 2>&1 | tee release/pyinstaller.log
+      - name: Package and verify Windows beta
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path $iscc)) { choco install innosetup --yes --no-progress }
-          if (!(Test-Path $iscc)) { throw 'Inno Setup not found' }
-          & $iscc 'packaging\windows.iss'
-          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-      - name: Mac packaged smoke test
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          & .\packaging\windows_beta.ps1
+          $base = 'ShiliWeChatExporter-beta-windows-x64'
+          foreach ($file in @("$base.exe", "$base-portable.zip", "$base-setup.exe", 'windows-smoke.json', 'windows-beta.log', 'windows-install.log')) {
+            Copy-Item -LiteralPath "dist\$file" -Destination release -ErrorAction Stop
+          }
+      - name: Build and verify native Mac app zip and mounted DMG
         if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          dist/ShiliWeChatExporter.app/Contents/MacOS/ShiliWeChatExporter --self-test "$PWD/packaged-smoke.json"
-          python -c 'import json; assert json.load(open("packaged-smoke.json"))["status"] == "pass"'
+        run: bash packaging/mac_beta.sh 2>&1 | tee release/build.log
       - uses: actions/upload-artifact@v4
         with:
-          name: shili-exporter-beta-${{ matrix.os }}
+          name: shili-exporter-beta-${{ matrix.os }}-${{ matrix.arch }}
           path: |
-            desktop-exporter/dist/*.exe
-            desktop-exporter/dist/*.dmg
-            desktop-exporter/packaged-smoke.json
+            desktop-exporter/release/*.log
+            desktop-exporter/release/*.json
+            desktop-exporter/release/*.txt
+            desktop-exporter/release/*.app.zip
+            desktop-exporter/release/*.dmg
+            desktop-exporter/release/ShiliWeChatExporter-beta-windows-x64*.exe
+            desktop-exporter/release/ShiliWeChatExporter-beta-windows-x64-portable.zip
           if-no-files-found: error
