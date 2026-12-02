@@ -1,0 +1,44 @@
+python : test_ambiguous_native_ids_and_conflict (test_incremental_acceptance.IncrementalAcceptance.test_ambiguous_nativ
+e_ids_and_conflict) ... ok
+所在位置 行:1 字符: 317
++ ... HONUTF8='1';python -m unittest discover -s tests -p '*incremental*.py ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_ambiguous_...onflict) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_capacity (test_incremental_acceptance.IncrementalAcceptance.test_capacity) ... ok
+test_cumulative_and_replay (test_incremental_acceptance.IncrementalAcceptance.test_cumulative_and_replay) ... ok
+test_malformed_input_never_published (test_incremental_acceptance.IncrementalAcceptance.test_malformed_input_never_publ
+ished) ... ok
+test_process_death_inside_publication (test_incremental_acceptance.IncrementalAcceptance.test_process_death_inside_publ
+ication) ... ok
+test_process_death_then_resume (test_incremental_acceptance.IncrementalAcceptance.test_process_death_then_resume) ... o
+k
+test_bounded_line_batch_and_duplicate_keys (test_incremental_unit.IncrementalTests.test_bounded_line_batch_and_duplicat
+e_keys) ... ok
+test_cancel_checkpoint_resume_and_writer (test_incremental_unit.IncrementalTests.test_cancel_checkpoint_resume_and_writ
+er) ... ok
+test_edit_after_last_progress_rolls_back (test_incremental_unit.IncrementalTests.test_edit_after_last_progress_rolls_ba
+ck) ... ok
+test_identity_scope_conflict_fallback_and_manifest (test_incremental_unit.IncrementalTests.test_identity_scope_conflict
+_fallback_and_manifest) ... ok
+test_keyboard_interrupt_and_latest_resumed_attempt (test_incremental_unit.IncrementalTests.test_keyboard_interrupt_and_
+latest_resumed_attempt) ... ok
+test_keyboard_interrupt_in_publication_rolls_back (test_incremental_unit.IncrementalTests.test_keyboard_interrupt_in_pu
+blication_rolls_back) ... ok
+test_malformed_then_different_digest (test_incremental_unit.IncrementalTests.test_malformed_then_different_digest) ... 
+ok
+test_refuse_external_or_empty_files (test_incremental_unit.IncrementalTests.test_refuse_external_or_empty_files) ... ok
+test_manifest_appears_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_appears_after_che
+ckpoint) ... ok
+test_manifest_replaced_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_replaced_after_c
+heckpoint) ... ok
+test_new_archive_must_not_consume_existing_sidecar (test_qa_incremental_review.IndependentArchiveQA.test_new_archive_mu
+st_not_consume_existing_sidecar) ... ok
+test_permuted_merge_first_winner_sql_oracle (test_qa_incremental_review.IndependentArchiveQA.test_permuted_merge_first_
+winner_sql_oracle) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 20.972s
+
+OK

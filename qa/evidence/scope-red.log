@@ -1,0 +1,65 @@
+python : test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_mat
+ch_request_before_publication) ... 
+所在位置 行:1 字符: 297
++ ... p-exporter; python -m unittest discover -s tests -p test_qa_download_ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_archive_mu...blication) ... :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_requ
+est_before_publication) (fields={'account': 'other'}) ... FAIL
+  test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_requ
+est_before_publication) (fields={'job': 'unrelated'}) ... FAIL
+  test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_requ
+est_before_publication) (fields={'conversation': 'unselected'}) ... FAIL
+  test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_requ
+est_before_publication) (fields={'stamp': 103}) ... FAIL
+
+======================================================================
+FAIL: test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_
+request_before_publication) (fields={'account': 'other'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>\desktop-exporter\tests\test_qa_download_scope.py"
+, line 30, in test_archive_must_match_request_before_publication
+    with self.assertRaises(ExportError):api.export_zip('account',['peer'],target,start=100,end=102)
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: ExportError not raised
+
+======================================================================
+FAIL: test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_
+request_before_publication) (fields={'job': 'unrelated'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>\desktop-exporter\tests\test_qa_download_scope.py"
+, line 30, in test_archive_must_match_request_before_publication
+    with self.assertRaises(ExportError):api.export_zip('account',['peer'],target,start=100,end=102)
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: ExportError not raised
+
+======================================================================
+FAIL: test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_
+request_before_publication) (fields={'conversation': 'unselected'})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>\desktop-exporter\tests\test_qa_download_scope.py"
+, line 30, in test_archive_must_match_request_before_publication
+    with self.assertRaises(ExportError):api.export_zip('account',['peer'],target,start=100,end=102)
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: ExportError not raised
+
+======================================================================
+FAIL: test_archive_must_match_request_before_publication (test_qa_download_scope.DownloadScope.test_archive_must_match_
+request_before_publication) (fields={'stamp': 103})
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>\desktop-exporter\tests\test_qa_download_scope.py"
+, line 30, in test_archive_must_match_request_before_publication
+    with self.assertRaises(ExportError):api.export_zip('account',['peer'],target,start=100,end=102)
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: ExportError not raised
+
+----------------------------------------------------------------------
+Ran 1 test in 0.190s
+
+FAILED (failures=4)

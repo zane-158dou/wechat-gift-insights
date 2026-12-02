@@ -1,0 +1,14 @@
+python : test_retry_rechecks_consent (test_qa_authorization.AuthorizationTests.test_retry_rechecks_consent) ... ok
+所在位置 行:1 字符: 926
++ ... p-exporter";python -m unittest discover -s tests -p test_qa_authoriza ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_retry_rech...consent) ... ok:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_unlisted_private_file_is_not_copied (test_qa_authorization.AuthorizationTests.test_unlisted_private_file_is_not_co
+pied) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.107s
+
+OK

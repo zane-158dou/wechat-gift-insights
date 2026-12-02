@@ -1,0 +1,24 @@
+✖ WDA archive retains both rows but foreign outgoing account cannot publish (315.9821ms)
+✖ WeTrace numeric direction contradicts stable peer (7.2887ms)
+✖ media collision must not link quoted ID to unrelated text on JSON reread (6.9894ms)
+ℹ tests 3
+ℹ pass 0
+ℹ fail 3
+✖ WDA archive retains both rows but foreign outgoing account cannot publish (315.9821ms)
+  +   'ready'
+    actual: [ 'ready' ],
+✖ WeTrace numeric direction contradicts stable peer (7.2887ms)
+  AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+✖ media collision must not link quoted ID to unrelated text on JSON reread (6.9894ms)
+  1 !== undefined
+      at async Test.processPendingSubtests (node:internal/test_runner/test:960:7) {
+AssertionError: ValueError not raised
+Ran 1 test in 0.002s
+FAILED (failures=1)
+✖ raw omitted image sharing target ID cannot invent a reference on reread (9.4941ms)
+ℹ fail 1
+✖ raw omitted image sharing target ID cannot invent a reference on reread (9.4941ms)
+    actual: '17',
+    expected: undefined,
+

@@ -1,0 +1,18 @@
+{
+  "normal_launch_visible": true,
+  "responsive": true,
+  "title": "\u62fe\u793c | \u5fae\u4fe1\u804a\u5929\u5bfc\u51fa v0.2.0",
+  "normal_close_exit": 0,
+  "fresh_self_test": {
+    "version": "0.2.0",
+    "channel": "unsigned-beta",
+    "status": "pass",
+    "messages": 2,
+    "architecture": "AMD64",
+    "frozen": true,
+    "tk_version": "8.6.12",
+    "gui_pages": 5,
+    "replay_added": 0,
+    "sha256_verified": true
+  }
+}

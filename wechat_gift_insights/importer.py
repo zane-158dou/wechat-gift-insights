@@ -1,7 +1,7 @@
 """Normalize one exported conversation without accessing the WeChat client."""
 
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from io import StringIO
@@ -11,6 +11,7 @@ import re
 import struct
 import unicodedata
 import zipfile
+from .evidence_integrity import check_manifest, identifier, is_system, resolve_rows
 
 
 CHINA_TIME = timezone(timedelta(hours=8))
@@ -41,7 +42,7 @@ SENDER_KEYS = ("senderName", "sender", "sender_name", "发送者", "发言人", 
 CONTENT_KEYS = ("content", "text", "message", "内容", "正文", "消息内容")
 TIME_KEYS = ("createTime", "timestamp", "time", "formattedTime", "datetime", "时间（北京时间）", "时间", "日期时间")
 DIRECTION_KEYS = ("isSelf", "isSend", "is_self", "is_send", "是否本人")
-SESSION_KEYS = ("talker", "session", "会话")
+SESSION_KEYS = ('talker', 'session', 'conversation_id', 'conversationId', '会话')
 
 
 def _first(row: dict, keys: tuple[str, ...], default=None):
@@ -74,12 +75,16 @@ class Message:
     text: str
     timestamp: datetime | None
     source_row: int
+    evidence_kind: str = 'text'
+    native_message_id: str = ''
 
     def to_dict(self) -> dict:
         return {
             "id": self.id, "role": self.role, "text": self.text,
             "timestamp": self.timestamp.isoformat() if self.timestamp else None,
             "source_row": self.source_row,
+            **({'evidence_kind': self.evidence_kind} if self.evidence_kind != 'text' else {}),
+            **({'native_message_id': self.native_message_id} if self.native_message_id else {}),
         }
 
 
@@ -93,6 +98,7 @@ class Conversation:
         return {
             "format": FORMAT, "version": 1, "source_format": self.source_format,
             "ignored_records": self.ignored_records,
+            'message_count': len(self.messages),
             "messages": [message.to_dict() for message in self.messages],
         }
 
@@ -107,6 +113,8 @@ class Record:
     export_kind: str = ""
     # Untimed "name: text" lines folded into this timed message as continuation.
     folded_headers: tuple[str, ...] = ()
+    evidence_kind: str = 'text'
+    native_message_id: str = ''
 
 
 def parse_timestamp(value: object) -> datetime | None:
@@ -167,7 +175,9 @@ def _flag(value: object) -> bool | None:
 
 
 def _group(row: dict) -> bool:
-    return (_flag(row.get("isChatRoom")) is True
+    return (any(_flag(row.get(k)) is True for k in ('isChatRoom', 'isGroup', 'is_group'))
+            or row.get('conversation_type') in ('group', '群聊')
+            or _string(row.get('conversation_id')).endswith('@chatroom')
             or row.get("type") in ("group", "群聊")
             or any(_string(row.get(key)).endswith("@chatroom")
                    for key in ("talker", "session", "username", "senderUsername")))
@@ -224,6 +234,7 @@ def _csv_records(text: str) -> list[Record]:
             and headers & {key.casefold() for key in CONTENT_KEYS}):
         raise ValueError("CSV 需要发送者（sender / 发送者）与正文（text / content / 内容）列。")
     records = []
+    raw_rows = []
     sessions = set()
     while True:
         start = reader.line_num + 1
@@ -235,6 +246,7 @@ def _csv_records(text: str) -> list[Record]:
         if len(cells) != len(columns):
             raise ValueError("CSV 有一行的列数与表头不符。")
         row = dict(zip(columns, cells))
+        raw_rows.append(row)
         sessions.add(_string(_first(row, SESSION_KEYS)))
         if _group(row) or _first(row, ("类型",)) in ("群聊", "group"):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
@@ -242,8 +254,8 @@ def _csv_records(text: str) -> list[Record]:
         # Some WeTrace exports have a conversation-type column but no message type.
         if kind in ("私聊", "private"):
             kind = None
-        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES else ""
-        own = _direction(row) if body else None
+        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES and not is_system(row) else ''
+        own = None  # Resolved across all rows after reading the file.
         records.append(Record(
             start, _string(_first(row, SENDER_KEYS)), body,
             _first(row, TIME_KEYS), own,
@@ -251,7 +263,8 @@ def _csv_records(text: str) -> list[Record]:
         if len(records) > MAX_MESSAGES:
             raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
     _one_session(sessions)
-    return records
+    return [replace(record, sender=label, own=flag) for record, (label, flag) in
+            zip(records, resolve_rows(raw_rows, _direction))]
 
 
 def _is_wetrace(document: object) -> bool:
@@ -272,13 +285,16 @@ def _wetrace_records(document: dict) -> tuple[list[Record], set[str]]:
     if _group(document) or re.search(r"group|chatroom|群聊", str(document.get("type", "")), re.I):
         raise ValueError("只支持双人私聊，请按会话重新导出。")
     records, names, sessions = [], set(), set()
+    check_manifest(document, len(rows))
+    speakers = resolve_rows(rows, _direction, legacy_wetrace=True)
     for number, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             raise ValueError("Wetrace 消息内容无效。")
         if _group(row):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
         sessions.add(_string(_first(row, SESSION_KEYS)))
-        sender = _string(row.get("senderName"))
+        sender, own = speakers[number - 1]
+        names.add(_string(row.get('senderName')))
         extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
         kind, value = row.get("typeName"), ""
         if sender and sender != "未知":
@@ -294,7 +310,9 @@ def _wetrace_records(document: dict) -> tuple[list[Record], set[str]]:
         # Several Wetrace exports mark BOTH senders isSelf=false. Require the
         # user's explicit name mapping; never infer ownership from file order.
         stamp = row.get("createTime") or row.get("datetime")
-        records.append(Record(number, sender, _body(value), stamp, None, "wetrace"))
+        records.append(Record(number, sender, _body(value), stamp, own, 'wetrace',
+                              evidence_kind='voice_transcript' if kind == 'voice' else 'text',
+                              native_message_id=identifier(row, ('serverId', 'native_message_id'))))
     _one_session(sessions)
     return records, names
 
@@ -304,15 +322,19 @@ def _json_records(document: object) -> tuple[list[Record], set[str]]:
         return _wetrace_records(document)
     meta = document if isinstance(document, dict) else {}
     session = meta.get("session")
-    if _group(meta) or (isinstance(session, dict) and _group(session)):
+    if any(_group(obj) for obj in (meta, session, meta.get('conversation'), meta.get('data')) if isinstance(obj, dict)):
         raise ValueError("只支持双人私聊，请按会话重新导出。")
     rows = document if isinstance(document, list) else meta.get("messages", meta.get("data"))
     if isinstance(rows, dict):
+        if isinstance(rows.get('messages'), list):
+            check_manifest(rows, len(rows['messages']))
         rows = rows.get("messages")
     if not isinstance(rows, list) or len(rows) > MAX_MESSAGES:
         raise ValueError("请选择单个 WeTrace / WeFlow 会话 JSON，或缩短导出日期。")
     records = []
     sessions = set()
+    check_manifest(meta, len(rows))
+    speakers = resolve_rows(rows, _direction)
     identities = {_string(meta.get(key)) for key in ("username", "displayName", "nickname")}
     if isinstance(session, dict):
         identities.update(_string(session.get(key)) for key in ("username", "wxid", "displayName", "nickname"))
@@ -324,21 +346,22 @@ def _json_records(document: object) -> tuple[list[Record], set[str]]:
         sessions.add(_string(_first(row, SESSION_KEYS)))
         if _first(row, ("类型",)) in ("群聊", "group"):
             raise ValueError("只支持双人私聊，请按会话重新导出。")
-        kind = _first(row, ("type", "typeName", "消息类型"))
-        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES else ""
-        own = _direction(row) if body else None
+        kind = _first(row, ('message_type', 'type', 'typeName', '消息类型'))
+        body = _body(_first(row, CONTENT_KEYS)) if kind in TEXT_TYPES and not is_system(row) else ''
+        sender, own = speakers[number - 1]
         names = tuple(filter(None, (_string(row.get(key)) for key in
                                     SENDER_KEYS)))
         identities.update(names)
-        sender = _string(_first(row, SENDER_KEYS))
         stamp = next((parsed for key in TIME_KEYS
                       if (parsed := parse_timestamp(_first(row, (key,)))) is not None), None)
-        records.append(Record(number, sender, body, stamp, own))
+        records.append(Record(number, sender, body, stamp, own,
+                              native_message_id=identifier(row, ('native_message_id', 'serverId'))))
     _one_session(sessions)
     return records, identities | sessions
 
 
-_HTML_IGNORED = {"script", "style", "head", "noscript", "template", "iframe", "object", "svg"}
+_HTML_IGNORED = {'script','style','head','noscript','template','iframe','object','svg','blockquote'}
+_HTML_QUOTES = {'quote-block','quote-content','quoted-content'}
 _HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 _HTML_MESSAGES = {"message", "msg", "chat-message", "chat-item", "message-item", "chatmsg"}
 _HTML_SENDERS = {"sender", "sender-name", "sendername", "nickname", "username", "author", "name"}
@@ -392,7 +415,7 @@ def _classes(node: _HTMLNode) -> set[str]:
 
 
 def _node_text(node: _HTMLNode, omit: set[str] | None = None) -> str:
-    if node.tag in _HTML_IGNORED or (omit and _classes(node) & omit):
+    if node.tag in _HTML_IGNORED or _classes(node) & _HTML_QUOTES or (omit and _classes(node) & omit):
         return ""
     if node.tag == "br":
         return "\n"
@@ -402,7 +425,7 @@ def _node_text(node: _HTMLNode, omit: set[str] | None = None) -> str:
 
 def _nodes(node: _HTMLNode):
     for child in node.children:
-        if isinstance(child, _HTMLNode) and child.tag not in _HTML_IGNORED:
+        if isinstance(child, _HTMLNode) and child.tag not in _HTML_IGNORED and not _classes(child) & _HTML_QUOTES:
             yield child
             yield from _nodes(child)
 
@@ -477,7 +500,8 @@ def _weiji_nodes(source: str, start_row: int = 0) -> list[Record]:
             if len(content) > MAX_MESSAGE_CHARS:
                 raise ValueError("单条消息超过 256,000 字符，请拆分后导入。")
             text = "" if not sender or sender == "未知" or "system" in _classes(node) or unsupported else _body(content)
-            result.append(Record(start_row + len(result) + 1, sender, text, match[1], None, "weiji"))
+            result.append(Record(start_row + len(result) + 1, sender, text, match[1], None, 'weiji',
+                                 evidence_kind='voice_transcript' if voices else 'text'))
             if start_row + len(result) > MAX_MESSAGES:
                 raise ValueError("聊天超过 60,000 条，请缩短导出日期。")
             return
@@ -536,12 +560,14 @@ def _html_records(text: str) -> list[Record]:
     try:
         parser.feed(text)
         parser.close()
+        if len(parser.stack) != 1:
+            raise ValueError('HTML 结构未闭合，可能存在截断，请重新导出。')
     except (RecursionError, AssertionError) as exc:
         raise ValueError("HTML 结构无效，请使用聊天文本或结构化 HTML。") from exc
     rows = []
 
     def collect(node):
-        if node.tag in _HTML_IGNORED:
+        if node.tag in _HTML_IGNORED or _classes(node) & _HTML_QUOTES:
             return
         if node.tag == "table":
             table = _html_table(node)
@@ -560,6 +586,7 @@ def _html_records(text: str) -> list[Record]:
                 row = {"sender": sender, "content": body,
                        "timestamp": attrs.get("data-timestamp") or attrs.get("data-time") or _html_field(node, _HTML_TIMES)}
                 for attr, key in (("data-is-self", "isSelf"), ("data-is-send", "isSend"),
+                                  ('data-sender-id', 'sender_id'), ('data-is-group', 'isGroup'),
                                   ("data-session", "session"), ("data-type", "type")):
                     if attr in attrs:
                         row[key] = attrs[attr]
@@ -582,6 +609,10 @@ def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
         raise ValueError("结构化聊天文件的版本或消息列表无效。")
     messages = {}
     text_bytes = 0
+    check_manifest(document, len(rows))
+    if _group(document) or any(isinstance(row, dict) and (_group(row) or is_system(row)) for row in rows):
+        raise ValueError('结构化证据包含群聊或系统消息。')
+    resolve_rows(rows, _direction)
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("结构化聊天中有无效消息。")
@@ -600,11 +631,19 @@ def _structured(document: dict, names: tuple[str, ...]) -> Conversation:
         role, text = row.get("role"), anonymize(_body(row.get("text")), names)
         if row.get("id") != id or id in messages or role not in ROLES or not text:
             raise ValueError("结构化聊天中有重复或无效的消息。")
-        messages[id] = Message(id, role, text, parse_timestamp(row.get("timestamp")), source)
-    raw_count = document.get("ignored_records")
-    count = raw_count if type(raw_count) is int and 0 <= raw_count <= MAX_MESSAGES else 0
+        kind = row.get('evidence_kind', 'text')
+        if kind not in ('voice_transcript', 'text'):
+            raise ValueError('无法识别证据类型。')
+        messages[id] = Message(id, role, text, parse_timestamp(row.get('timestamp')), source, kind,
+                               identifier(row, ('native_message_id',)))
+    count = document.get('ignored_records', 0)
+    if type(count) is not int or not 0 <= count <= MAX_MESSAGES - len(rows):
+        raise ValueError('结构化聊天的忽略数量无效。')
     origin = document.get("source_format")
-    return Conversation(tuple(messages.values()), origin if origin in ("txt", "csv", "json", "html") else "json", count)
+    ordered = list(messages.values())
+    if all(m.timestamp is not None for m in ordered):
+        ordered.sort(key=lambda m: (m.timestamp, m.source_row))
+    return Conversation(tuple(ordered), origin if origin in ('txt', 'csv', 'json', 'html') else 'json', count)
 
 
 def conversation_from_document(document: dict) -> Conversation:
@@ -735,7 +774,7 @@ def inspect_chat(text: str, input_format="txt") -> dict:
     has_direction = all(record.own is not None or record.sender in directions for record in candidates)
     warnings = []
     if any(record.export_kind == "wetrace" for record in records):
-        warnings.append("Wetrace 按原始昵称识别双方，不采用可能错误的 isSelf 标记；请确认哪位是你。")
+        warnings.append('WeTrace 中一致为 false 的旧版 isSelf 不作为身份依据；请确认哪位是你。')
     if not has_direction:
         warnings.append("请确认哪位是你；昵称排列顺序不代表本人或对方。")
     if not all(parse_timestamp(record.stamp) for record in candidates):
@@ -772,6 +811,8 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
     if structured is not None:
         return _structured(structured, (self_name, partner_name))
     candidates, sender_names, directions = _record_metadata(records)
+    if directions.get(self_name) is False or directions.get(partner_name) is True:
+        raise ValueError('所选身份与原始发送方向互相矛盾。')
     names = set(sender_names)
     unmapped = {record.sender for record in candidates if record.own is None and record.sender not in directions}
     if not self_name or self_name == partner_name or len(names) > 2:
@@ -788,7 +829,7 @@ def parse_chat(text: str, input_format="txt", *, self_name="我", partner_name=N
             own = record.own if record.own is not None else directions.get(record.sender, record.sender == self_name)
             messages.append(Message(
                 f"m{record.row:06d}", "self" if own else "partner",
-                clean, parse_timestamp(record.stamp), record.row,
+                clean, parse_timestamp(record.stamp), record.row, record.evidence_kind, record.native_message_id,
             ))
     if not messages:
         raise ValueError("没有可分析的聊天文本。请检查文件格式和发送者标记。")

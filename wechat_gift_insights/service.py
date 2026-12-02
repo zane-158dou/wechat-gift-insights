@@ -126,7 +126,11 @@ def preview_input(payload):
     warnings = ["已做基础脱敏；请继续检查地址、工作信息等内容，删除不需要分析的消息。"]
     if chat.source_format == "html":
         warnings.append("HTML 的来源位置表示消息元素序号；页面脚本和外部资源不会执行或加载。")
-    return {"conversation": chat.to_dict(), "warnings": warnings}
+    draft = chat.to_dict()
+    # Source counts were checked on import. This preview is explicitly editable;
+    # it is not a sealed export manifest (users can remove rows before analysis).
+    draft.pop('message_count')
+    return {'conversation': draft, 'warnings': warnings}
 
 
 def analyze_input(payload, settings):

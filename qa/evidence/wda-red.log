@@ -1,0 +1,59 @@
+python : test_failed_download_preserves_other_file (test_qa_wda_contract.TestWdaContract.test_failed_download_preserves
+_other_file) ... FAIL
+所在位置 行:1 字符: 509
++ ... p-exporter";python -m unittest discover -s tests -p test_qa_wda_contr ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (test_failed_dow..._file) ... FAIL:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) ... 
+  test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid=2) ... FAIL
+  test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid=True) ... FAIL
+  test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid='1') ... FAIL
+
+======================================================================
+FAIL: test_failed_download_preserves_other_file (test_qa_wda_contract.TestWdaContract.test_failed_download_preserves_ot
+her_file)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>\qa-baseline-e3026f1c-8a55-40e6-a9cb-0c409a44
+84c5\desktop-exporter\tests\test_qa_wda_contract.py", line 49, in test_failed_download_preserves_other_file
+    self.assertEqual(set(Path(folder).iterdir()), {partial})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Items in the second set but not the first:
+WindowsPath('D:/Temp/tmpfnq6c5g9/selected.partial')
+
+======================================================================
+FAIL: test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid=2)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>\qa-baseline-e3026f1c-8a55-40e6-a9cb-0c409a44
+84c5\desktop-exporter\tests\test_qa_wda_contract.py", line 37, in test_manifest_tally
+    with self.assertRaisesRegex(ValueError, 'count mismatch'):
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid=True)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>\qa-baseline-e3026f1c-8a55-40e6-a9cb-0c409a44
+84c5\desktop-exporter\tests\test_qa_wda_contract.py", line 37, in test_manifest_tally
+    with self.assertRaisesRegex(ValueError, 'count mismatch'):
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+======================================================================
+FAIL: test_manifest_tally (test_qa_wda_contract.TestWdaContract.test_manifest_tally) (invalid='1')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<scratch>\qa-baseline-e3026f1c-8a55-40e6-a9cb-0c409a44
+84c5\desktop-exporter\tests\test_qa_wda_contract.py", line 37, in test_manifest_tally
+    with self.assertRaisesRegex(ValueError, 'count mismatch'):
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ValueError not raised
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.147s
+
+FAILED (failures=4)

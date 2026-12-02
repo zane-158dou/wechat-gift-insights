@@ -1,0 +1,12 @@
+test_manifest_appears_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_appears_after_checkpoint) ... FAIL
+test_manifest_replaced_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_replaced_after_checkpoint) ... FAIL
+test_new_archive_must_not_consume_existing_sidecar (test_qa_incremental_review.IndependentArchiveQA.test_new_archive_must_not_consume_existing_sidecar) ... FAIL
+test_permuted_merge_first_winner_sql_oracle (test_qa_incremental_review.IndependentArchiveQA.test_permuted_merge_first_winner_sql_oracle) ... ok
+FAIL: test_manifest_appears_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_appears_after_checkpoint)
+AssertionError: ValueError not raised
+FAIL: test_manifest_replaced_after_checkpoint (test_qa_incremental_review.IndependentArchiveQA.test_manifest_replaced_after_checkpoint)
+AssertionError: ValueError not raised
+FAIL: test_new_archive_must_not_consume_existing_sidecar (test_qa_incremental_review.IndependentArchiveQA.test_new_archive_must_not_consume_existing_sidecar)
+AssertionError: False is not true : unrelated file removed
+Ran 4 tests in 0.407s
+FAILED (failures=3)

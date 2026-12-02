@@ -6,6 +6,7 @@ import platform
 import queue
 import shutil
 import tempfile
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -25,7 +26,7 @@ HOME, SELECT, OPTIONS, RUN, RESULT = range(len(STEP_NAMES))
 CONSENT_TEXT = (
     "处理范围：只处理您本人或已取得明确授权的聊天记录。只导出您主动选择的会话和时间范围，不会默认导出全部聊天。\n"
     "本地存储：导出结果先暂存在本机临时目录。只有在结果页点击「保存到文件夹」后，才会写入您选择的位置；"
-    "放弃结果或关闭程序时，暂存内容会被删除。\n"
+    "正常退出时会清理暂存内容；异常终止或文件被占用时可能遗留本地明文。\n"
     "隐私：全部处理在本机完成，不上传云端，不读取或提取数据库密钥，不绕过系统安全机制。媒体附件不会被下载。"
 )
 IMPORT_NOTE = (
@@ -134,6 +135,9 @@ class App:
         ttk.Radiobutton(f, text="WDA 联机导出　从本机 WeChatDataAnalysis 服务选择账户、会话和日期", value="local", variable=self.route).pack(anchor="w", pady=(4, 0))
         ttk.Radiobutton(f, text="导入聊天文件　支持 WeTrace、WDA、Moect 或通用交换格式", value="file", variable=self.route).pack(anchor="w")
         ttk.Label(f, textvariable=self.source_status, foreground="#235e65", wraplength=690).pack(anchor="w", pady=(2, 6))
+        notice = Path(getattr(sys, '_MEIPASS', Path(__file__).parent / 'packaging')) / 'THIRD-PARTY-NOTICES.txt'
+        if notice.is_file():
+            ttk.Button(f, text='第三方软件声明', command=lambda: self.show_notices(notice)).pack(anchor='w')
         consent_box = ttk.LabelFrame(f, text="确认授权", padding=8)
         consent_box.pack(fill="x")
         ttk.Label(consent_box, text=CONSENT_TEXT, wraplength=690, justify="left").pack(anchor="w")
@@ -149,6 +153,13 @@ class App:
         self.archive_status = tk.StringVar(value='选择本机专用 SQLite 档案；取消后可从已提交的检查点恢复。')
         ttk.Label(box, textvariable=self.archive_status, wraplength=780).pack(anchor='w')
         return f
+
+    def show_notices(self, path):
+        dialog = tk.Toplevel(self.root)
+        dialog.title('第三方软件声明')
+        view = ScrolledText(dialog, wrap='word')
+        view.pack(fill='both', expand=True)
+        set_text(view, path.read_text(encoding='utf-8').splitlines())
 
     def start_archive(self):
         if self.busy: return
@@ -416,7 +427,7 @@ class App:
         self.refresh_controls()
 
     def load_targets(self):
-        if self.busy or not (self.connected and self.api and self.account.get()):
+        if self.busy or not self.consent.get() or not (self.connected and self.api and self.account.get()):
             return
         api, account = self.api, self.account.get()
 
@@ -566,7 +577,11 @@ class App:
             convert_job = self.build_export_job()
             def job(progress, cancel):
                 directory, manifest = convert_job(progress, cancel)
-                preview = model.format_preview(model.read_preview(directory/'messages.jsonl'))
+                try:
+                    preview = model.format_preview(model.read_preview(directory/'messages.jsonl'))
+                except Exception:
+                    shutil.rmtree(directory)
+                    raise
                 return directory, manifest, preview
         except (ValueError, ExportError) as exc:
             messagebox.showerror("无法开始导出", str(exc))
@@ -576,8 +591,7 @@ class App:
     def retry_export(self):
         if self.busy or not self.can_retry or not self.last_job or not self.preflight()[0]:
             return
-        label, fn, on_success = self.last_job
-        self.run_job(label, fn, on_success=on_success, export=True)
+        self.start_export()  # Reconfirm current scope; never replay a stale authorization.
 
     @staticmethod
     def clear_tree(path):

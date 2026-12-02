@@ -11,6 +11,7 @@ AppVersion=0.2.0-beta
 DefaultDirName={localappdata}\Programs\ShiliWeChatExporter-beta
 DefaultGroupName=Shili WeChat Exporter (beta)
 PrivilegesRequired=lowest
+MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist

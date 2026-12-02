@@ -78,6 +78,11 @@ def _archive(path):
             if not _signature(probe):
                 raise ValueError('Not a dedicated incremental archive')
     else:
+        # A missing main database cannot own existing SQLite sidecars. SQLite
+        # may otherwise overwrite or unlink an unrelated rollback journal.
+        if any(os.path.lexists(path.with_name(path.name + suffix))
+               for suffix in ('-journal', '-wal', '-shm')):
+            raise ValueError('Refusing new archive with pre-existing SQLite sidecars')
         # Never expose an empty/half-initialized archive at the user's path.
         tmp = path.with_name('.incremental-' + uuid.uuid4().hex + '.tmp')
         os.close(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
@@ -274,6 +279,8 @@ def ingest_jsonl(source, archive, *, progress=None, cancel=None, batch_size=500)
                 f.seek(0)
                 if _hash(f, cancel).hexdigest() != digest:
                     raise ValueError('Source changed before publication')
+                if _expected_export(src) != expected:
+                    raise ValueError('Export manifest changed before publication')
                 _consistent(f, src, stamp)
                 _check(cancel)
             return result
