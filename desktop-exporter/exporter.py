@@ -601,6 +601,11 @@ def main():
     if not args.command:
         from gui import launch
         launch(); return
+    # Redirected Windows terminals may not encode Chinese progress messages. A
+    # presentation error must not look like invalid input or roll back the batch.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='backslashreplace')
     if not args.confirm_authorized: parser.error("Confirm you are authorized to export the selected data with --confirm-authorized.")
     try:
         if args.command == 'incremental':

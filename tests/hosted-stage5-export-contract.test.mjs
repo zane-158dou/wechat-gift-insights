@@ -55,7 +55,8 @@ test('one desktop batch keeps complete archives but only publishes independently
   const messages = fixture(), source = JSON.stringify({account:'owner', messages});
   const input = join(dir, inputName), out = join(dir, 'out');
   await writeFile(input, source);
-  execFileSync(python, ['-B', exporter, 'convert', input, '--source', 'generic', '--output', out, '--confirm-authorized']);
+  // Exercise redirected legacy Windows output; archive bytes must stay UTF-8.
+  execFileSync(python, ['-B', exporter, 'convert', input, '--source', 'generic', '--output', out, '--confirm-authorized'], {env:{...process.env,PYTHONIOENCODING:'cp1252'}});
   const batches = await readdir(out);
   assert.equal(batches.length, 1);
   const batch = join(out, batches[0]), load = name => readFile(join(batch, name));
