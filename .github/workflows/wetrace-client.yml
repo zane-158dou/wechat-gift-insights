@@ -1,0 +1,65 @@
+name: WeTrace embedded client beta
+on:
+  pull_request:
+    paths:
+      - 'integrations/wetrace-enhanced/**'
+      - '.github/workflows/wetrace-client.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'integrations/wetrace-enhanced/**'
+      - '.github/workflows/wetrace-client.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-client:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zane-158dou/wetrace-enhanced
+          ref: f1ed2d4993ca3462fb0e07870a9b5cd4b8cb28fb
+          path: wetrace-dev
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: wetrace-dev/ui/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: wetrace-dev/go.mod
+          cache-dependency-path: wetrace-dev/go.sum
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Add native x64 compiler to PATH
+        shell: msys2 {0}
+        run: cygpath -w "$(dirname "$(command -v gcc)")" >> "$GITHUB_PATH"
+      - name: Restore exact source snapshot
+        shell: pwsh
+        run: python integrations/wetrace-enhanced/restore.py wetrace-dev
+      - name: Build and test embedded Windows client
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne 'X64') { throw 'Native x64 runner required' }
+          & integrations/wetrace-enhanced/build-windows.ps1 -Source wetrace-dev -Output client-build
+      - name: Upload client beta only after successful build
+        uses: actions/upload-artifact@v4
+        with:
+          name: wetrace-shili-client-windows-x64
+          path: |
+            client-build/WeTrace-Shili-Client-beta-windows-x64.zip
+            client-build/WeTrace-Shili-Client-beta-windows-x64.zip.sha256
+          if-no-files-found: error
