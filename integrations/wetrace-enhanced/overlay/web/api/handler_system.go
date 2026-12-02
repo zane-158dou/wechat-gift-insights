@@ -332,41 +332,9 @@ func defaultAIPrompts() map[string]string {
 - 回复内容必须简洁自然，符合微信聊天的即时性。
 - 直接输出回复内容，不要附带任何解释或前缀。`,
 
-		"sentiment": `以下是按月份整理的微信聊天记录，请进行情感分析。
+		"sentiment": `请观察以下聊天样本中可见的措辞与互动，例如感谢、安抚、日常协调或表达分歧；证据不足时不要下结论。输出格式由分析功能固定，附加提示仅用于指定观察重点。
 
-{{monthly_texts}}
-
-请严格按照以下 JSON 格式返回分析结果，不要包含任何其他文字：
-{
-  "overall_score": 0.72,
-  "overall_label": "积极/消极/中立",
-  "relationship_health": "良好/一般/需关注",
-  "summary": "整体分析总结...",
-  "emotion_timeline": [
-    {
-      "period": "2025-01",
-      "score": 0.8,
-      "label": "积极/消极/中立",
-      "keywords": ["关键词1", "关键词2"]
-    }
-  ],
-  "sentiment_distribution": {
-    "positive": 0.58,
-    "neutral": 0.30,
-    "negative": 0.12
-  },
-  "relationship_indicators": {
-    "initiative_ratio": 0.52,
-    "response_speed": "快/中/慢",
-    "intimacy_trend": "上升/稳定/下降"
-  }
-}
-
-说明：
-- overall_score: 0-1之间的情感评分，越高越积极
-- emotion_timeline: 按月份的情绪变化，每个月一条记录
-- initiative_ratio: 主动发起对话的比例（0-1）
-- 所有数值保留两位小数`,
+{{monthly_texts}}`,
 
 		"summary": `以下是一段微信聊天记录，请生成结构化摘要。要求：
 1. 核心话题：列出讨论的主要话题（不超过5个）

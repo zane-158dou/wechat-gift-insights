@@ -14,7 +14,9 @@ if ($outputRoot.StartsWith($sourceRoot + '\', [StringComparison]::OrdinalIgnoreC
 }
 function Run-Native {
     param([string]$Executable, [string[]]$Arguments)
-    & $Executable @Arguments
+    # Windows PowerShell may turn successful native stderr output into error records.
+    $ErrorActionPreference = 'Continue'
+    & $Executable @Arguments 2>&1 | ForEach-Object { Write-Host $_.ToString() }
     if ($LASTEXITCODE -ne 0) { throw "$Executable failed (exit $LASTEXITCODE)" }
 }
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'snapshot.json') | ConvertFrom-Json
@@ -37,13 +39,14 @@ New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 
 Push-Location $sourceRoot
 try {
-    Run-Native 'node' @('--test','ui/src/shili/engine.test.mjs','ui/src/shili/model-engine.test.mjs')
+    $uiTests = @('ui/src/shili/engine.test.mjs','ui/src/shili/model-engine.test.mjs','ui/src/shili/chat-workspace.test.mjs','ui/src/shili/quick-gift.test.mjs','ui/src/components/chat/shiliPanelLifecycle.test.mjs')
+    Run-Native 'node' (@('--test') + $uiTests)
     Push-Location 'ui'
     try {
         Run-Native 'npm.cmd' @('ci')
         Run-Native 'npm.cmd' @('run','build')
     } finally { Pop-Location }
-    Run-Native 'go' @('test','-count=1','./web/export','./web/api','./web')
+    Run-Native 'go' @('test','-count=1','./pkg/wordcloud','./web/export','./web/api','./web')
     Run-Native 'go' @('build','-trimpath','-o',(Join-Path $runtime 'WeTrace-Desktop-Service.exe'),'.')
 } finally { Pop-Location }
 

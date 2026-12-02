@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="F4BD9493-71E1-4F21-9E7C-B6350B2A032C" Name="WeTrace-Shili-Client (unsigned beta)"
+           Language="1033" Version="0.1.0" Manufacturer="Shili" UpgradeCode="DBB26527-2EDA-4687-88BA-79D2FC105067">
+    <Package Description="WeTrace-Shili-Client Windows x64 (unsigned beta)"
+             InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" />
+    <MediaTemplate EmbedCab="yes" />
+    <Condition Message="This beta installs only for the current Windows user.">NOT ALLUSERS</Condition>
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Unsigned Windows x64 beta. Requires .NET Framework 4.8 and Microsoft Edge WebView2 Runtime." />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="WeTrace-Shili-Client-Beta">
+          <Component Id="ClientFiles" Guid="46E78B85-81F7-4663-B04B-A2389C3AB968" Win64="yes">
+            <File Id="ClientExe" Source="$(var.PackageDir)\WeTrace-Shili-Client.exe">
+              <Shortcut Id="LaunchClient" Directory="ProgramMenuFolder" Name="WeTrace-Shili-Client (unsigned beta)"
+                        WorkingDirectory="INSTALLFOLDER" Advertise="no" />
+            </File>
+            <File Id="HostConfig" Source="$(var.PackageDir)\WeTrace-Shili-Client.exe.config" />
+            <File Id="WebViewCore" Source="$(var.PackageDir)\Microsoft.Web.WebView2.Core.dll" />
+            <File Id="WebViewForms" Source="$(var.PackageDir)\Microsoft.Web.WebView2.WinForms.dll" />
+            <File Id="WebViewLoader" Source="$(var.PackageDir)\WebView2Loader.dll" />
+            <File Id="WeTraceLicense" Source="$(var.PackageDir)\LICENSE-WeTrace.md" />
+            <File Id="WebViewLicense" Source="$(var.PackageDir)\LICENSE.txt" />
+            <File Id="WebViewNotice" Source="$(var.PackageDir)\NOTICE.txt" />
+            <File Id="WindowsGuide" Source="$(var.PackageDir)\WINDOWS.md" />
+            <File Id="BuildMetadata" Source="$(var.PackageDir)\build-metadata.json" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Shili\WeTrace-Shili-Client-Beta" Name="ClientFiles"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+          <Directory Id="ServiceFolder" Name="runtime">
+            <Component Id="ServiceFiles" Guid="C6C512D4-0FC2-43EA-BF08-32CE0D2DA6A7" Win64="yes">
+              <File Id="ServiceExe" Source="$(var.PackageDir)\runtime\WeTrace-Desktop-Service.exe" />
+              <RemoveFolder Id="RemoveServiceFolder" On="uninstall" />
+              <RegistryValue Root="HKCU" Key="Software\Shili\WeTrace-Shili-Client-Beta" Name="ServiceFiles"
+                             Type="integer" Value="1" KeyPath="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <Feature Id="Client" Title="WeTrace-Shili-Client" Level="1">
+      <ComponentRef Id="ClientFiles" />
+      <ComponentRef Id="ServiceFiles" />
+    </Feature>
+  </Product>
+</Wix>

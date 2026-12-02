@@ -1,0 +1,12 @@
+import type {ModelAnalysis, ModelRequestInput} from '../../shili/model-engine.mjs';
+import type {ProgressFile} from './shiliArchive.mjs';
+export type Settings = {mode:'custom'; provider:string; model:string; scope:'balanced'|'full'};
+export type Checkpoint = unknown[];
+export type ProfileSource = {names:string[]; rows:Array<{id:number; side:number; date:string; text:string; eligible:boolean}>; total:number; omitted:number; fingerprint?:string};
+export type ProfileProgress = {phase:string; coverage:unknown};
+export type ModelResult = ModelAnalysis & {coverage:ModelAnalysis['coverage'] & {processed_complete_messages:number; processed_date_start:string; processed_date_end:string}; usage:{requests:number; cached_requests:number; input_tokens:number; output_tokens:number; tokens_complete:boolean}};
+export function profileSource(payload:unknown, options?:{peer?:string;signal?:AbortSignal;fingerprint?:string}):ProfileSource;
+export function restoreProfileProgress(progress:ProgressFile, source:ProfileSource, settings:Settings):Promise<Checkpoint>;
+export function exportProfileCheckpoint(source:ProfileSource, settings:Settings, checkpoint:Checkpoint):Promise<ProgressFile>;
+export function asModelReport(report:unknown):ModelResult;
+export function runProfileSession(source:ProfileSource, settings:Settings, options:{signal:AbortSignal; checkpoint:Checkpoint; maxRequests:number; request(input:ModelRequestInput&{phase:string}, signal?:AbortSignal):Promise<unknown>; onProgress(message:string,detail:ProfileProgress):void}):Promise<ModelResult>;

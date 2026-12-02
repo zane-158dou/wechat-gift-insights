@@ -1,10 +1,11 @@
 import { ShiliPanel } from "@/components/chat/ShiliPanel"
+import { ShiliQuickGift } from "@/components/chat/ShiliQuickGift"
+import { getChatWorkspace, isPrivateSession } from "@/shili/chat-workspace"
 import { SessionList } from "@/components/chat/SessionList"
 import { MessageList } from "@/components/chat/MessageList"
 import { useAppStore } from "@/stores/app"
 import { cn } from "@/lib/utils"
-import { useChat } from "@/hooks/useChat"
-import { RefreshCw, ArrowLeft, Smile, PlusCircle, Mic, Gift, Download, Sparkles, ImageIcon, Images, BrainCircuit, MessageSquareQuote, MoreHorizontal } from "lucide-react"
+import { RefreshCw, ArrowLeft, Smile, PlusCircle, Mic, Gift, Download, Sparkles, ImageIcon, Images, BrainCircuit, MessageSquareQuote, MoreHorizontal, Archive } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { systemApi, mediaApi } from "@/api"
 import { toast } from "sonner"
@@ -13,7 +14,7 @@ import { createPortal } from "react-dom"
 import { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import { useSessions } from "@/hooks/useSession"
 import { useMessages } from "@/hooks/useChatLog"
-import { useNavigate } from "react-router-dom"
+import { useNavigate, useLocation, useSearchParams } from "react-router-dom"
 import { AnalysisPanel } from "@/components/analysis/AnalysisPanel"
 import { ExportModal } from "@/components/chat/ExportModal"
 import { AISummaryModal } from "@/components/ai/AISummaryModal"
@@ -23,14 +24,38 @@ import { SessionGalleryModal } from "@/components/chat/SessionGalleryModal"
 export default function Chat() {
   const isMobile = useAppStore((state) => state.isMobile)
   const navigate = useNavigate()
-  const { activeTalker, setActiveTalker } = useChat()
+  const { key: locationKey } = useLocation()
+  const [params, setParams] = useSearchParams()
+  const activeTalker = params.get('talker')
+  const workspace = getChatWorkspace(params)
+  const existingMode = workspace === 'existing'
+  const [hidePreviews, setHidePreviews] = useState(true)
+  const [browseExpanded, setBrowseExpanded] = useState(true)
+  const [expandedZipLocation, setExpandedZipLocation] = useState<string | null>(null)
+  const zipExpanded = expandedZipLocation === locationKey
+  const [shiliTool, setShiliTool] = useState<{ type: 'zip' | 'manual' | 'private-gift' | 'recent'; locationKey: string } | null>(null)
+  const tool = shiliTool?.locationKey === locationKey ? shiliTool.type : null
+  const zipMode = !existingMode && (workspace === 'archive' || tool === 'zip')
+  const openTool = (type: NonNullable<typeof shiliTool>['type']) => {
+    if (type === 'zip' && !zipMode) setExpandedZipLocation(null)
+    setShiliTool({ type, locationKey })
+  }
+  const closeTool = () => setShiliTool(null)
+  const setWorkspace = (next: 'archive' | 'existing' | 'browse') => {
+    closeTool()
+    setParams(next === 'browse' ? {} : { shili: next })
+  }
+  const setActiveTalker = (talker: string | null) => {
+    closeTool()
+    const next = new URLSearchParams()
+    if (existingMode) next.set('shili', 'existing')
+    if (talker) next.set('talker', talker)
+    else if (workspace === 'archive') next.set('shili', 'archive')
+    setParams(next)
+  }
   const [isSyncing, setIsSyncing] = useState(false)
   const [showAnalysis, setShowAnalysis] = useState(false)
   const [showExportModal, setShowExportModal] = useState(false)
-  
-  const [shiliTalker, setShiliTalker] = useState<string | null>(null)
-  useEffect(() => { setShiliTalker(null) }, [activeTalker])
-
   // AI States
   const [showAISummary, setShowAISummary] = useState(false)
   const [aiSummary, setAiSummary] = useState("")
@@ -61,10 +86,6 @@ export default function Chat() {
     }
     setShowMoreMenu(true)
   }, [])
-
-  const isGroupChat = useMemo(() => {
-    return activeTalker?.endsWith('@chatroom')
-  }, [activeTalker])
 
   const handleAISummarize = async (timeRange?: string) => {
     if (!activeTalker) return
@@ -97,7 +118,30 @@ export default function Chat() {
   }
 
   const { data: sessions = [] } = useSessions()
-  const { data: allMessages = [] } = useMessages(activeTalker)
+  const activeSession = sessions.find(s => s.talker === activeTalker)
+  const isGroupChat = !!activeTalker && (activeTalker.toLowerCase().includes('@chatroom') || activeSession?.isChatRoom || activeSession?.type === 'group')
+  const canAnalyzeActive = !!activeSession && isPrivateSession(activeSession)
+  const showConversation = !!activeTalker && (!existingMode || canAnalyzeActive)
+  const { data: allMessages = [] } = useMessages(showConversation ? activeTalker : null)
+  const recentExpanded = existingMode || (zipMode ? zipExpanded : browseExpanded)
+  const emptyActions = (
+    <section className="w-full max-w-xl space-y-4 rounded-xl border bg-background p-5 shadow-sm sm:p-7">
+      <Archive className="size-7 text-primary" aria-hidden="true" />
+      <h1 className="text-xl font-semibold text-foreground">拾礼 · 档案分析</h1>
+      <p className="text-sm leading-relaxed text-muted-foreground">导入 WeTrace 导出的完整聊天 ZIP，整理双人聊天中的人物线索，再用它们辅助选礼。</p>
+      <Button className="gap-2" aria-haspopup="dialog" onClick={() => openTool('zip')}>
+        <Archive className="size-4" aria-hidden="true" />导入聊天 ZIP
+      </Button>
+      <p className="text-xs leading-relaxed text-muted-foreground">ZIP 在本机读取。离线分析不会上传聊天；只有选择模型分析并明确确认，才会向配置的模型服务发送所需聊天片段。</p>
+      <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+        <Button variant="outline" size="sm" onClick={() => setWorkspace('existing')}>分析已有聊天</Button>
+        <Button variant="ghost" size="sm" className="gap-1.5" aria-haspopup="dialog" onClick={() => openTool('manual')}>
+          <Gift className="size-4" aria-hidden="true" />手动选礼（不读取聊天）
+        </Button>
+        {workspace === 'archive' && <Button variant="ghost" size="sm" onClick={() => setWorkspace('browse')}>返回聊天浏览</Button>}
+      </div>
+    </section>
+  )
 
   const contactAvatar = useMemo(() => {
     if (!activeTalker) return ""
@@ -241,19 +285,31 @@ export default function Chat() {
   return (
     <div className="flex h-full w-full">
       <div className={cn(
-        "flex-shrink-0 border-r border-border bg-background transition-all duration-300", 
-        isMobile 
-          ? (activeTalker ? "w-0 overflow-hidden" : "w-full") 
+        "flex flex-col flex-shrink-0 border-r border-border bg-background transition-all duration-300",
+        isMobile
+          ? (showConversation ? "w-0 overflow-hidden" : "w-full")
           : "w-[320px]"
       )}>
-        <SessionList />
+        {isMobile && !showConversation && !existingMode && <div className="shrink-0 overflow-y-auto p-3 max-h-[55%]">{emptyActions}</div>}
+        <SessionList
+          privateOnly={existingMode}
+          hidePreviews={hidePreviews}
+          onTogglePreviews={() => setHidePreviews(value => !value)}
+          recentExpanded={recentExpanded}
+          onToggleRecent={existingMode ? undefined : () => {
+            if (zipMode) setExpandedZipLocation(zipExpanded ? null : locationKey)
+            else setBrowseExpanded(value => !value)
+          }}
+          onSelect={setActiveTalker}
+          onExitAnalysis={() => setWorkspace('browse')}
+        />
       </div>
-      
+
       <div className={cn(
-        "flex-1 bg-muted/30 flex flex-col h-full overflow-hidden",
-        isMobile && !activeTalker && "hidden"
+        "flex-1 min-w-0 bg-muted/30 flex flex-col h-full overflow-hidden",
+        isMobile && !showConversation && "hidden"
       )}>
-        {activeTalker ? (
+        {showConversation && activeTalker ? (
           <>
             <div className="min-h-14 flex-wrap gap-x-3 gap-y-1 py-1.5 flex-shrink-0 border-b border-border/30 bg-background/50 backdrop-blur-md flex items-center justify-between px-4">
               <div className="flex min-w-0 max-w-full items-center gap-2">
@@ -262,7 +318,7 @@ export default function Chat() {
                     variant="ghost" 
                     size="icon" 
                     className="w-8 h-8"
-                    onClick={() => setActiveTalker('')}
+                    onClick={() => setActiveTalker(null)}
                   >
                     <ArrowLeft className="w-5 h-5" />
                   </Button>
@@ -270,14 +326,16 @@ export default function Chat() {
                 <h2 className="font-medium text-sm truncate">{displayName}</h2>
               </div>
               <div className="ml-auto flex max-w-full flex-wrap items-center gap-1 xl:gap-2 [&>button]:max-xl:px-2 [&>button:not(:first-child)>span]:max-xl:sr-only">
-                <Button
-                  size="sm" variant="secondary" aria-haspopup="dialog"
-                  className="gap-1.5 border border-primary/20 font-semibold" disabled={!!isGroupChat}
-                  title={isGroupChat ? "拾礼选礼仅支持双人私聊" : "在本机整理送礼线索"}
-                  onClick={() => setShiliTalker(activeTalker)}
-                >
-                  <Gift className="size-4" /><span>拾礼选礼</span>
-                </Button>
+                {canAnalyzeActive && (
+                  <>
+                    <Button size="sm" variant="secondary" aria-haspopup="dialog" className="gap-1.5 border border-primary/20 font-semibold" onClick={() => openTool('recent')}>
+                      <Archive className="size-4" aria-hidden="true" /><span>分析已有聊天</span>
+                    </Button>
+                    <Button size="sm" variant="ghost" className="gap-1.5" title="拾礼快选" aria-haspopup="dialog" onClick={() => openTool('private-gift')}>
+                      <Gift className="size-4" aria-hidden="true" /><span>拾礼快选</span>
+                    </Button>
+                  </>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -498,7 +556,7 @@ export default function Chat() {
             
             <div className="flex-1 overflow-hidden relative">
               <MessageList />
-              {showAISimulate && (
+              {showAISimulate && !isGroupChat && (
                 <AISimulateChat 
                   talker={activeTalker} 
                   displayName={displayName} 
@@ -510,7 +568,7 @@ export default function Chat() {
             </div>
 
             {/* Dummy Input Area */}
-            {!showAISimulate && (
+            {(!showAISimulate || isGroupChat) && (
               <div className="flex-shrink-0 bg-background border-t border-border/30 px-6 py-6 pb-safe">
                 <div className="flex items-center gap-4">
                   <Button variant="ghost" size="icon" className="shrink-0 text-muted-foreground rounded-full hover:bg-muted h-10 w-10">
@@ -532,43 +590,50 @@ export default function Chat() {
             )}
           </>
         ) : (
-          !isMobile && (
-            <div className="flex items-center justify-center h-full text-muted-foreground flex-col gap-4">
-              <div className="w-24 h-24 bg-muted rounded-full flex items-center justify-center">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-12 h-12 text-muted-foreground/50" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-              </div>
-              <p>选择一个会话开始浏览</p>
+          <div className="flex flex-1 overflow-y-auto p-5 sm:p-8">
+            <div className="m-auto w-full max-w-xl">
+              {existingMode ? (
+                <section className="space-y-3 rounded-xl border bg-background p-6">
+                  <h1 className="text-xl font-semibold">分析已有聊天</h1>
+                  <p className="text-sm leading-relaxed text-muted-foreground">从左侧选择一位联系人，再点击聊天顶部的「分析已有聊天」。档案分析仅支持双人私聊；群聊仍可在聊天浏览中查看和使用原有工具。</p>
+                  <Button variant="outline" size="sm" onClick={() => setWorkspace('archive')}>返回 ZIP 导入</Button>
+                </section>
+              ) : emptyActions}
             </div>
-          )
+          </div>
         )}
       </div>
 
-      {showAnalysis && activeTalker && (
+      {showAnalysis && showConversation && activeTalker && (
         <AnalysisPanel 
           talker={activeTalker} 
           onClose={() => setShowAnalysis(false)} 
         />
       )}
 
-      {activeTalker && shiliTalker === activeTalker && (
-        <ShiliPanel key={activeTalker} talker={activeTalker} name={displayName} onClose={() => setShiliTalker(null)} />
+      {tool === 'zip' && <ShiliPanel source="zip" onClose={closeTool} />}
+      {tool === 'recent' && activeTalker && canAnalyzeActive && (
+        <ShiliPanel key={activeTalker} talker={activeTalker} name={displayName} onClose={closeTool} />
+      )}
+      {(tool === 'manual' || (tool === 'private-gift' && activeTalker && canAnalyzeActive)) && (
+        <QuickGiftDialog onClose={closeTool} talker={tool === 'private-gift' ? activeTalker ?? undefined : undefined} name={tool === 'private-gift' ? displayName : undefined} />
       )}
 
       <ExportModal 
-        isOpen={showExportModal}
+        isOpen={showConversation && showExportModal}
         onClose={() => setShowExportModal(false)}
         onExport={handleExportRequest}
       />
 
       <AISummaryModal
-        isOpen={showAISummary}
+        isOpen={showConversation && showAISummary}
         onClose={() => setShowAISummary(false)}
         summary={aiSummary}
         isLoading={isSummarizing}
         onSummarize={handleAISummarize}
       />
 
-      {activeTalker && (
+      {showConversation && activeTalker && (
         <SessionGalleryModal
           talker={activeTalker}
           displayName={displayName}
@@ -605,5 +670,28 @@ export default function Chat() {
         </div>
       )}
     </div>
+  )
+}
+
+function QuickGiftDialog({ talker, name, onClose }: { talker?: string; name?: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = dialog.current
+    const trigger = document.activeElement
+    el?.showModal()
+    return () => {
+      el?.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+    }
+  }, [])
+
+  return (
+    <dialog ref={dialog} aria-labelledby="chat-quick-gift-title" onCancel={(event) => { event.preventDefault(); onClose() }} className="fixed inset-0 m-auto max-h-[90vh] w-[min(48rem,calc(100%-2rem))] overflow-y-auto rounded-xl border bg-background p-5 text-foreground shadow-xl backdrop:bg-black/50">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h2 id="chat-quick-gift-title" className="font-semibold">拾礼快选</h2>
+        <Button variant="ghost" size="sm" onClick={onClose}>关闭</Button>
+      </div>
+      <ShiliQuickGift talker={talker} name={name} initialMode="manual" />
+    </dialog>
   )
 }
