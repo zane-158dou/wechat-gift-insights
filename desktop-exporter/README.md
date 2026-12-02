@@ -103,7 +103,11 @@ python -m pip install pyinstaller==6.12.0
 python packaging/build.py
 ```
 
-Windows creates a portable EXE in `dist/`. Install Inno Setup 6 and compile `packaging/windows.iss` for the per-user installer. macOS creates an architecture-specific unsigned `.app` and `.dmg`. Run the builder on each target OS/architecture, not on Linux. No code-signing certificate is supplied; a production release needs Windows signing and Apple signing/notarization. Do not bypass operating-system security warnings.
+Windows x64：安装 Inno Setup 6.7+（6.x），在上面的冻结步骤后运行 `powershell -File packaging/windows_beta.ps1`。`dist/` 中带 `beta-windows-x64` 的 EXE、便携 ZIP 和 Setup 才是分发文件。脚本验证 PE 架构，分别执行独立 EXE、解压后的 EXE 和隔离安装后的 EXE，结果写入 `windows-smoke.json`。
+
+macOS：在原生 ARM64 或 Intel x86_64 主机上，安装上述依赖后直接运行 `bash packaging/mac_beta.sh`（脚本内含冻结步骤）。`release/` 中的 `.app.zip` 用于保留 APP 可执行位与符号链接；也可选择同架构 DMG。两种容器分别解压/只读挂载，在对应平台运行包内 `--self-test`。不要把 Windows 上的交叉生成文件当作 Mac 实测产物。
+
+所有包均为 **beta**，没有发行者的 Authenticode / Apple Developer ID 签名或 Apple 公证；macOS 的临时签名（ad hoc）不是发行者签名。系统策略不允许时请等待签名版，不建议关闭 SmartScreen 或 Gatekeeper。自检使用合成数据验证 5 页 Tk、兼容 JSON 和 SHA-256、增量归档重放；不能代替真实账号端到端验证。
 
 The included GitHub Actions workflow is intended for the main Shili repository layout (`desktop-exporter/` and `.github/workflows/desktop-exporter.yml`). It runs Python tests, the actual checked-out browser importer against the exported synthetic conversation, native packaging and packaged smoke tests, and uploads successful artifacts. macOS Intel binary support applies to offline conversion only unless the upstream service is separately verified on Intel. Running CI is not evidence of real-account access.
 

@@ -68,7 +68,7 @@ class FivePageFlow(unittest.TestCase):
                 app.btn_save.invoke();self.pump(lambda: not app.busy)
             error.assert_not_called()
         dest=parent/folder.name
-        self.assertFalse(folder.exists()); self.assertEqual(app.saved_to,dest)
+        self.assertFalse(folder.exists()); self.assertTrue(app.saved_to.samefile(dest))
         saved=json.loads((dest/'manifest.json').read_text(encoding='utf-8'))
         item,=saved['shili_private_chat_files']; data=(dest/name).read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(),item['sha256'])

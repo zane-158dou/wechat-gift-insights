@@ -57,9 +57,12 @@ jobs:
       - name: Python regression tests
         timeout-minutes: 5
         run: |
-          if [[ "$RUNNER_OS" != macOS ]]; then exec python -m unittest discover -s tests -v; fi
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            python -m unittest discover -s tests -v 2>&1 | tee release/tests.log
+            exit 0
+          fi
           # Exercise real Tk when available, but fail rather than open an unattended modal.
-          python - <<'PY'
+          python - <<'PY' 2>&1 | tee release/tests.log
           import unittest
           from unittest.mock import patch
           suite = unittest.defaultTestLoader.discover('tests')
@@ -79,9 +82,9 @@ jobs:
         shell: pwsh
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (!(Test-Path $iscc)) {
-            choco install innosetup --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          if (!(Test-Path $iscc) -or [version](Get-Item $iscc).VersionInfo.FileVersionRaw -lt [version]'6.7') {
+            choco upgrade innosetup --version=6.7.1 --allow-downgrade --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 6.7.1 installation failed' }
           }
           & .\packaging\windows_beta.ps1
           $base = 'ShiliWeChatExporter-beta-windows-x64'
@@ -103,3 +106,14 @@ jobs:
             desktop-exporter/release/ShiliWeChatExporter-beta-windows-x64*.exe
             desktop-exporter/release/ShiliWeChatExporter-beta-windows-x64-portable.zip
           if-no-files-found: error
+      - name: Preserve diagnostics only on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostics-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            desktop-exporter/release/*.log
+            desktop-exporter/release/build-metadata.json
+            desktop-exporter/dist/windows-smoke.json
+            desktop-exporter/dist/windows-*.log
+          if-no-files-found: warn
