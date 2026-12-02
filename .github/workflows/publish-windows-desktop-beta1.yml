@@ -1,0 +1,98 @@
+name: Publish verified Windows desktop beta 1
+on:
+  push:
+    branches: [release/windows-desktop-beta1-20261202]
+    paths:
+      - '.github/workflows/publish-windows-desktop-beta1.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-windows-desktop-beta1
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: '46816397539'
+      BUILD_SHA: '994852fe310f1e4a1540c4e286fcba6e58beca78'
+      ARTIFACT_ID: '15572764091'
+      RELEASE_TAG: v1.0.0-desktop-beta.1
+    steps:
+      - name: Verify source run and artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_SHA" '.head_branch == "main" and .head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN/artifacts" | jq -e --argjson id "$ARTIFACT_ID" '.artifacts | any(.id == $id and .name == "wetrace-shili-client-windows-x64" and .expired == false and .digest == "sha256:903f064e7cf4f298eca691eda75479879755a2b82dcbe9da1aec504df5e4b8db")'
+          gh api "repos/$GH_REPO/commits/$BUILD_SHA" --jq .sha | grep -Fx "$BUILD_SHA"
+      - name: Download verified main build
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD_RUN" --name wetrace-shili-client-windows-x64 --dir dist
+          ls -la dist
+      - name: Verify inner ZIP checksum and file layout
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib, zipfile
+          root = pathlib.Path("dist")
+          name = "WeTrace-Shili-Client-beta-windows-x64.zip"
+          package = root / name
+          checksum = root / (name + ".sha256")
+          assert set(p.name for p in root.iterdir()) == {package.name, checksum.name}, "Unexpected artifact files"
+          fields = checksum.read_text(encoding="ascii").split()
+          assert len(fields) == 2 and fields[1].lstrip("*") == name
+          assert hashlib.sha256(package.read_bytes()).hexdigest() == fields[0].lower(), "ZIP hash mismatch"
+          with zipfile.ZipFile(package) as z:
+              entries = {n.replace("\\", "/").rstrip("/") for n in z.namelist()}
+              assert z.testzip() is None
+              expected = ["WeTrace-Shili-Client.exe", "WeTrace-Shili-Client.exe.config", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "runtime/WeTrace-Desktop-Service.exe", "build-metadata.json"]
+              prefix = "WeTrace-Shili-Client/"
+              assert all(prefix + x in entries for x in expected), "Missing client runtime files"
+              for n in entries:
+                  parts = pathlib.PurePosixPath(n).parts
+                  assert parts and parts[0] == "WeTrace-Shili-Client" and ".." not in parts
+                  assert not any(p.lower() in {".env", "data", "demo", "session.db", ".git"} or p.lower().endswith((".db", ".sqlite", ".sqlite3")) for p in parts), "Unexpected data/config in package"
+          print("Verified ZIP checksum and expected runtime files")
+          PY
+      - name: Publish prerelease with both verified assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## 拾礼 Windows x64 内嵌客户端 · Beta 1
+
+          本版本将授权聊天浏览、双人结构化画像、证据核验、报告与送礼建议整合至 WeTrace Enhanced 原生桌面窗口。它不是旧网页工作台，也不是独立导出器。
+
+          ### 下载与运行
+          下载 Windows ZIP，完整解压后运行 WeTrace-Shili-Client.exe。需要 Windows x64、Microsoft Edge WebView2 Runtime 和可用的已授权 WeTrace 工作目录。附带 SHA-256 校验文件。
+
+          ### 构建来源
+          - main: 994852fe310f1e4a1540c4e286fcba6e58beca78
+          - [通过的 CI 构建与测试](https://github.com/zane-158dou/wechat-gift-insights/actions/runs/46816397539)
+          - Windows 原生 x64 构建、合成 JS/Go 回归、React、Go 和 Windows 宿主编译。
+          - [客户端文档](https://github.com/zane-158dou/wechat-gift-insights/blob/994852fe310f1e4a1540c4e286fcba6e58beca78/integrations/wetrace-enhanced/WINDOWS.md)
+
+          ### Beta 边界
+          未签名便携版，不是安装程序；尚未完成真实账号、真实云模型及正式 GUI 发布验收。新版 macOS 客户端尚未移植完成。不包含私人聊天、数据库、API Key 或额外微信接入运行时。仅限本人账号或明确授权数据；远程模型须另行授权。WeTrace 派生部分遵循 CC BY-NC-SA 4.0，商业分发前需确认授权。
+          EOF
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            --target "$BUILD_SHA" \
+            --title "拾礼 Windows x64 客户端 Beta 1" \
+            --notes-file release-notes.md \
+            --prerelease --draft \
+            dist/WeTrace-Shili-Client-beta-windows-x64.zip \
+            dist/WeTrace-Shili-Client-beta-windows-x64.zip.sha256
+          gh release view "$RELEASE_TAG" --json assets,isDraft,isPrerelease | jq -e '.isDraft and .isPrerelease and (([.assets[].name] | sort) == ["WeTrace-Shili-Client-beta-windows-x64.zip","WeTrace-Shili-Client-beta-windows-x64.zip.sha256"]) and all(.assets[]; .size > 0)'
+          gh release edit "$RELEASE_TAG" --draft=false --prerelease
+          gh release view "$RELEASE_TAG" --json url,tagName,isDraft,isPrerelease,assets
