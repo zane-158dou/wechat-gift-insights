@@ -1,0 +1,138 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/afumu/wetrace/pkg/util"
+	"github.com/afumu/wetrace/web/export"
+	"github.com/afumu/wetrace/web/transport"
+	"github.com/gin-gonic/gin"
+)
+
+// ExportChat 处理导出聊天记录的请求
+func (a *API) ExportChat(c *gin.Context) {
+	talker := c.Query("talker")
+	talkerName := c.Query("name")
+	timeRange := c.Query("time_range")
+
+	if talker == "" {
+		transport.BadRequest(c, "talker 参数是必需的")
+		return
+	}
+
+	if talkerName == "" {
+		talkerName = talker
+	}
+
+	start, end, ok := util.TimeRangeOf(timeRange)
+	if !ok {
+		if c.Query("format") == "shili" && timeRange != "" {
+			transport.BadRequest(c, "拾礼读取时间范围无效，未回退为全部记录")
+			return
+		}
+		// 默认导出所有 (2000-01-01 ~ Now+24h 类似之前的逻辑，或者直接用 All)
+		start = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		end = time.Now().Add(24 * time.Hour)
+	}
+
+	format := c.Query("format")
+
+	var (
+		data        []byte
+		err         error
+		fileName    string
+		contentType string
+	)
+
+	ctx := c.Request.Context()
+
+	switch format {
+	case "txt":
+		data, err = a.Export.ExportChatTxt(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.txt", talkerName, talker)
+		contentType = "text/plain; charset=utf-8"
+	case "csv":
+		data, err = a.Export.ExportChatCSV(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.csv", talkerName, talker)
+		contentType = "text/csv; charset=utf-8"
+	case "xlsx":
+		data, err = a.Export.ExportChatXLSX(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.xlsx", talkerName, talker)
+		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case "docx":
+		data, err = a.Export.ExportChatDOCX(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.docx", talkerName, talker)
+		contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case "pdf":
+		data, err = a.Export.ExportChatPDF(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.pdf", talkerName, talker)
+		contentType = "application/pdf"
+	case "yaml":
+		data, err = a.Export.ExportChatYAML(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.yaml", talkerName, talker)
+		contentType = "application/x-yaml; charset=utf-8"
+	case "shili":
+		data, err = a.Export.ExportChatShiliAnalysis(ctx, talker, talkerName, start, end, c.Query("omit_ambiguous_calls") == "1")
+		fileName = fmt.Sprintf("shili_chat_%s_%s.json", talkerName, talker)
+		contentType = "application/json; charset=utf-8"
+	default:
+		// 默认导出 HTML ZIP
+		data, err = a.Export.ExportChat(ctx, talker, talkerName, start, end)
+		fileName = fmt.Sprintf("chat_export_%s_%s.zip", talkerName, talker)
+		contentType = "application/octet-stream"
+	}
+
+	if err != nil {
+		if errors.Is(err, export.ErrShiliCallDirection) {
+			c.JSON(422, gin.H{"code": "SHILI_CALL_DIRECTION", "message": err.Error()})
+			return
+		}
+		transport.InternalServerError(c, fmt.Sprintf("导出失败: %v", err))
+		return
+	}
+
+	c.Header("Content-Description", "File Transfer")
+	c.Header("Content-Transfer-Encoding", "binary")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", fileName))
+	c.Header("Content-Type", contentType)
+	c.Data(http.StatusOK, contentType, data)
+}
+
+// ExportForensic 处理法律取证导出请求，返回包含水印和完整性校验的 standalone HTML 报告
+func (a *API) ExportForensic(c *gin.Context) {
+	talker := c.Query("talker")
+	talkerName := c.Query("name")
+	timeRange := c.Query("time_range")
+
+	if talker == "" {
+		transport.BadRequest(c, "talker 参数是必需的")
+		return
+	}
+
+	if talkerName == "" {
+		talkerName = talker
+	}
+
+	start, end, ok := util.TimeRangeOf(timeRange)
+	if !ok {
+		start = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		end = time.Now().Add(24 * time.Hour)
+	}
+
+	ctx := c.Request.Context()
+	data, err := a.Export.ExportForensic(ctx, talker, talkerName, start, end)
+	if err != nil {
+		transport.InternalServerError(c, fmt.Sprintf("取证导出失败: %v", err))
+		return
+	}
+
+	fileName := fmt.Sprintf("forensic_export_%s_%s.zip", talkerName, talker)
+	c.Header("Content-Description", "File Transfer")
+	c.Header("Content-Transfer-Encoding", "binary")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", fileName))
+	c.Header("Content-Type", "application/zip")
+	c.Data(http.StatusOK, "application/zip", data)
+}
