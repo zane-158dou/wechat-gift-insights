@@ -1,0 +1,9 @@
+Upstream: https://github.com/zane-158dou/wechat-gift-insights
+Commit: da60e253d7d3fbf295d2dc774c1b4645ce0e51f3
+Unmodified Git blobs (SHA-256):
+
+dc96be35afd9ccddc14f1a98fca8f97717819cd511f5a87cf9c25cf0ec8f4053  hosted/core.mjs
+29a9612da7d3f7def8ff6af492955de489e8fd8f8d6172176f7d5ed04092578e  hosted/semantic-pipeline.mjs
+c991b8be9aae7cb250acdcd4001720c89836d40676af4c7e7edb0ab5e18e600b  hosted/public/report-gifts.mjs
+bb70c311cfbfa2c897f2c99586c0dd8ebf3f3f95b7d9175aecb3ecf3fb3a5deb  hosted/public/profile-status.mjs
+9051d1497d8510777ab43382a8ba950c1e1724973c3c4ac7dd34c23757f7d32e  hosted/public/structured-profiles.mjs
