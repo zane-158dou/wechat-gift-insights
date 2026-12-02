@@ -50,7 +50,10 @@ class FivePageFlow(unittest.TestCase):
     def pump(self, until):
         deadline=time.monotonic()+8
         while not until() and time.monotonic()<deadline:
-            self.root.update(); time.sleep(.005)
+            # Aqua may continually enqueue native idle events; return to the deadline
+            # and worker-state check after one event rather than draining forever.
+            import _tkinter
+            self.root.tk.dooneevent(_tkinter.DONT_WAIT); time.sleep(.001)
         self.assertTrue(until(), 'Tk event loop did not reach expected state')
 
     def test_buttons_export_then_save_verified_batch(self):

@@ -61,15 +61,18 @@ jobs:
             python -m unittest discover -s tests -v 2>&1 | tee release/tests.log
             exit 0
           fi
-          # Exercise real Tk when available, but fail rather than open an unattended modal.
-          python - <<'PY' 2>&1 | tee release/tests.log
-          import unittest
+          # Run every module; isolate Aqua/Tk lifetimes and preserve hang tracebacks.
+          for module in tests/test_*.py; do
+            python -u - "$module" <<'PY' 2>&1 | tee -a release/tests.log
+          import faulthandler, pathlib, sys, unittest
           from unittest.mock import patch
-          suite = unittest.defaultTestLoader.discover('tests')
+          faulthandler.dump_traceback_later(75, exit=True)
+          suite = unittest.defaultTestLoader.discover('tests', pattern=pathlib.Path(sys.argv[1]).name)
           with patch('tkinter.commondialog.Dialog.show', side_effect=RuntimeError('Unexpected modal in CI')):
               result = unittest.TextTestRunner(verbosity=2).run(suite)
           raise SystemExit(0 if result.testsRun and result.wasSuccessful() else 1)
           PY
+          done
       - name: Actual web importer contract
         run: node tests/shili-contract.mjs ../hosted/public/chat-import.mjs
       - name: Install pinned packager
