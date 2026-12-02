@@ -1,0 +1,7 @@
+desktop-exporter/adapter_wetrace.py:121: pass
+desktop-exporter/exporter.py:40: pass
+desktop-exporter/exporter.py:516: if stage.exists(): shutil.rmtree(stage, ignore_errors=True)
+desktop-exporter/gui.py:582: except Exception:
+desktop-exporter/gui.py:647: except Exception as exc:  # shown to the user without a stack trace
+desktop-exporter/gui.py:727: except Exception as exc:  # keep the event loop alive
+desktop-exporter/gui.py:785: shutil.rmtree(final, ignore_errors=True)

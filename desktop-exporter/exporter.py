@@ -128,7 +128,8 @@ class LocalAPI:
             raise ExportError("Upstream did not return a valid export ID.")
         path = "/api/chat/exports/" + urllib.parse.quote(export_id, safe="")
         target = Path(target)
-        tmp = target.with_suffix(".partial")
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".partial", delete=False) as staging:
+            tmp = Path(staging.name)
         size = 0
         try:
             until = time.monotonic() + deadline
@@ -160,9 +161,15 @@ class LocalAPI:
                     out.write(data)
             if not zipfile.is_zipfile(tmp):
                 raise ExportError("Upstream returned an invalid or unsupported archive.")
+            try:
+                adapter_wda_moect.validate_download_scope(tmp, account, export_id, payload['usernames'], start, end, lambda: _check_cancel(cancel))
+            except (ValueError, zipfile.BadZipFile) as exc:
+                raise ExportError('Downloaded ZIP does not match the requested job, account, conversations or date range.') from exc
+            _check_cancel(cancel)
             tmp.replace(target)
         except ExportCancelled:
-            # The upstream job was already started; this tool cannot stop it (no documented cancel endpoint).
+            # Local cancellation only. WDA versions may expose DELETE for cancellation;
+            # this client does not claim that the upstream job has stopped.
             raise ExportCancelled("Cancelled locally. The upstream WeChatDataAnalysis task may still be running; check it there. No partial file was kept.") from None
         finally:
             tmp.unlink(missing_ok=True)
@@ -284,6 +291,14 @@ def audit_sender(state, row):
         if not sid or direction is None or sid != web_contract.web_trim(sid) or sid.lower() in ('unknown','0','未知'):
             reason = 'unverified_sender_direction'
         elif (sid == row['account_id'] and not direction) or (row['source'] != 'generic' and sid == row['conversation_id'] and direction):
+            reason = 'sender_conflict_or_multiple_senders'
+        elif row['source'] == 'wda' and direction and row['account_id'] and sid != row['account_id']:
+            # WDA exports the account directory name, not necessarily its native wxid.
+            # Do not guess aliases, and do not assert this proves a third party.
+            reason = 'unverified_sender_direction'
+        elif row['source'] in ('wda', 'wetrace') and (
+                (direction and row['account_id'] and sid != row['account_id']) or
+                (not direction and sid != row['conversation_id'])):
             reason = 'sender_conflict_or_multiple_senders'
         elif state.get(direction, sid) != sid or state.get(not direction) == sid:
             reason = 'sender_conflict_or_multiple_senders'

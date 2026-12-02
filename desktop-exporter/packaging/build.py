@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from runtime_notices import collect, verify_bundle
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'ShiliWeChatExporter'
@@ -27,9 +29,11 @@ def build():
     if struct.calcsize('P') != 8 or arch != expected:
         raise SystemExit(f'Wrong build interpreter: expected 64-bit {expected}, found {platform.platform()} / {arch}')
 
+    notices = collect(ROOT / 'release')  # Already uploaded by CI's release/*.txt rule.
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--name', NAME,
                     '--windowed', '--distpath', str(DIST), '--workpath', str(ROOT / 'build'),
                     '--specpath', str(ROOT / 'build'), '--paths', str(ROOT), *options,
+                    '--add-data', f'{notices}{os.pathsep}.',
                     str(ROOT / 'exporter.py')], check=True, cwd=ROOT)
     if sys.platform == 'win32':
         with (DIST / (NAME + '.exe')).open('rb') as binary:
@@ -41,6 +45,7 @@ def build():
         binary = DIST / (NAME + '.app') / 'Contents/MacOS' / NAME
         if subprocess.check_output(['lipo', '-archs', binary], text=True).strip() != arch:
             raise SystemExit(f'Expected a thin {arch} app executable')
+    verify_bundle(DIST, NAME, notices, sys.platform)
 
 
 if __name__ == '__main__':

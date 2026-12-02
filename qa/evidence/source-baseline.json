@@ -1,0 +1,12 @@
+{
+  "local_head": "21f1f2004f7ace9d90e16fdb0fabad6b0edd7c6f",
+  "source": "665b84253148d0eb5c5bc63e40b73fd40f3ff397",
+  "matching": 31,
+  "changed": [
+    "desktop-exporter/adapter_wda_moect.py",
+    "desktop-exporter/exporter.py",
+    "desktop-exporter/gui.py",
+    "desktop-exporter/incremental.py",
+    "desktop-exporter/save_batch.py"
+  ]
+}

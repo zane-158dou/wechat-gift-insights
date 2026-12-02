@@ -1,0 +1,8 @@
+# 上游与实机边界
+
+WDA API 对照固定提交 `a481e3285e32fc122554e2e6cd4d263092f6d435`，并非用我们的 mock 定义反推真实接口。
+
+- [accounts](https://github.com/LifeArchiveProject/WeChatDataAnalysis/blob/a481e3285e32fc122554e2e6cd4d263092f6d435/src/wechat_decrypt_tool/routers/chat.py#L4177)；[create 模型、targets、status、download、cancel](https://github.com/LifeArchiveProject/WeChatDataAnalysis/blob/a481e3285e32fc122554e2e6cd4d263092f6d435/src/wechat_decrypt_tool/routers/chat_export.py#L41)；[导出清单](https://github.com/LifeArchiveProject/WeChatDataAnalysis/blob/a481e3285e32fc122554e2e6cd4d263092f6d435/src/wechat_decrypt_tool/chat_export_service.py#L3590)；[消息字段](https://github.com/LifeArchiveProject/WeChatDataAnalysis/blob/a481e3285e32fc122554e2e6cd4d263092f6d435/src/wechat_decrypt_tool/chat_export_service.py#L5233)。
+- 客户端 GET `/api/chat/accounts` → GET `/api/chat/exports/targets` → POST `/api/chat/exports`（selected、usernames、起止 Unix 秒、JSON ZIP、禁止远程媒体和进程取 key）→ GET 任务 → GET download。`done && zipReady` 后方下载。账号字段是上游目录名，不是任何情况下都等于本人原生 ID；身份不可核实时仅保留归档。`stats.messagesExported` 检查实际读取总数。
+- mock 是合成 `ThreadingHTTPServer` / 内存响应；不是运行中的 WDA。真实账号登录、真实客户端授权和带账号的上下游往返均未执行。取消为本地语义，上游有 DELETE 路由但本工具没有发送，不承诺后台停止。上游可在原临时 ZIP 中包含头像或账号清单，`include_media=false` 不等同上游已全包脱敏。
+- WeTrace 比较 [上游基线](https://github.com/lastxuan4396/wetrace-enhanced/commit/924bf2fac5228ee915e4b306df5ea7deaf45d15c) 与 [集成 commit](https://github.com/zane-158dou/wetrace-enhanced/commit/f1ed2d4993ca3462fb0e07870a9b5cd4b8cb28fb)：既有 UI/分发入口添加 shili 选项/分支，另新增实现和测试，共 5 文件；未替换旧格式实现。`wetrace-go.log` 是实际 `go test -count=1 ./web/export ./web/api` 结果，api 包无测试。没有声称验证真实账号浏览/语音播放/转写的全部功能。

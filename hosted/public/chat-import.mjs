@@ -227,6 +227,14 @@ function knownSender(value) {
 
 function normalizeWetrace(rows, meta, omitted) {
   const nameAccounts = new Map();
+  // Count native IDs before dropping media/system rows: after serialization
+  // an originally ambiguous target could otherwise appear unique.
+  const seenIds=new Set(), ambiguousIds=new Set();
+  for(const row of rows){
+    const id=first(row,['serverId']);
+    if(id && seenIds.has(id))ambiguousIds.add(id);
+    if(id)seenIds.add(id);
+  }
   let session = '', peerName = first(meta,['displayName','talkerName']), kept = 0;
   for (const [i,m] of rows.entries()) {
     rows[i] = null;
@@ -237,6 +245,7 @@ function normalizeWetrace(rows, meta, omitted) {
     peerName ||= first(m,['talkerName']);
     if (isSystem(m)) {markOmitted(omitted,'system');continue;}
     const {text,textualType,...reply} = wetraceText(m);
+    if(ambiguousIds.has(reply.replyToServerId))delete reply.replyToServerId;
     checkText(text);
     const omission = !textualType || mediaPlaceholder(text) ? 'non_text' : typeof text !== 'string' || !text.trim() ? 'empty' : '';
     // senderId is local to one database shard. Prefer an account or a known nickname.
@@ -251,6 +260,8 @@ function normalizeWetrace(rows, meta, omitted) {
     const dates = /^\d{10}(?:\d{3})?$/.test(epoch) ? ['createTime'] : ['created_at','time','datetime','timestamp'];
     const date = dateOf(m,dates,true);
     const serverId = first(m,['serverId']), sortSeq = first(m,['sortSeq','seq']), localId = first(m,['localId','id']);
+    if(m.isSelf===0 || m.isSelf===1)m.isSelf=Boolean(m.isSelf);
+    if(m.isSelf!=null && typeof m.isSelf!=='boolean')throw new Error('无法验证发送者的方向标记。');
     rows[kept++] = {id:i+1,text,date,account,label,self:m.isSelf,omission,...reply,
       ...(serverId && {serverId}),...(sortSeq && {sortSeq}),...(localId && {localId})};
   }
